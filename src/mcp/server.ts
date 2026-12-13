@@ -28,6 +28,13 @@ import {
   resolvePlacement,
   uid,
 } from '../schema/timeline.js';
+import { scanLocalMedia, searchLocalMedia } from '../sourcing/local-index.js';
+import {
+  downloadStockAsset,
+  fetchStockThumbnail,
+  getSourcingCapabilities,
+  searchStockMedia,
+} from '../sourcing/stock.js';
 import { ProjectStore } from '../state/store.js';
 
 const workspaceDir = path.resolve(process.env.CUTDOCK_WORKSPACE || path.join(process.cwd(), 'workspace'));
@@ -223,6 +230,159 @@ function createMcpServer(): McpServer {
     async ({ action }) => {
       const res = action === 'undo' ? store.undo('mcp') : store.redo('mcp');
       return okJson({ ok: res.ok, totalDuration: store.getTotalDuration(), canUndo: store.canUndo(), canRedo: store.canRedo() });
+    },
+  );
+
+  // ===================================================================
+  // Outils Phase 2 : Sourcing Stock & Recherche Locale
+  // ===================================================================
+
+  server.registerTool(
+    'get_sourcing_capabilities',
+    {
+      title: 'Vérifier les sources médias disponibles',
+      description: 'Indique les plateformes stock activées (Openverse, Wikimedia, Pexels, Pixabay) et les dossiers locaux autorisés.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+    },
+    async () =>
+      okJson({
+        stock: getSourcingCapabilities(),
+        allowedLocalDirs: allowedDirs,
+      }),
+  );
+
+  server.registerTool(
+    'search_stock_media',
+    {
+      title: 'Rechercher des médias libres / stock',
+      description: 'Recherche des images, vidéos B-roll ou fichiers audio sur Openverse, Wikimedia Commons, Pexels et Pixabay.',
+      inputSchema: z.object({
+        query: z.string().min(1).describe('Mots-clés de recherche (l’anglais donne souvent plus de résultats stock)'),
+        kind: z.enum(['image', 'video', 'audio']),
+        providers: z.array(z.enum(['openverse', 'wikimedia', 'pexels', 'pixabay'])).optional(),
+        limit: z.number().int().min(1).max(20).default(6),
+        commercialOnly: z.boolean().default(true).describe('Filtrer les licences compatibles usage commercial sur Openverse'),
+        orientation: z.enum(['landscape', 'portrait', 'square']).optional(),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => {
+      try {
+        const res = await searchStockMedia(args);
+        return okJson(res);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'preview_stock_thumbnail',
+    {
+      title: 'Prévisualiser un résultat stock (Vision)',
+      description: 'Télécharge uniquement la miniature d’un résultat stock pour vérifier visuellement le cadrage/sujet avant d’importer le fichier complet.',
+      inputSchema: z.object({
+        stockId: z.string().min(1),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ stockId }) => {
+      try {
+        const preview = await fetchStockThumbnail(stockId);
+        return {
+          content: [
+            {
+              type: 'text' as const,
+              text: `${preview.item.title} · ${preview.item.provider} · Licence : ${preview.item.license}`,
+            },
+            { type: 'image' as const, data: preview.data, mimeType: preview.mimeType },
+          ],
+        };
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'import_stock_media',
+    {
+      title: 'Télécharger et importer un média stock',
+      description: 'Télécharge un résultat stock dans workspace/media, met à jour CREDITS.txt et l’ajoute à la bibliothèque (et optionnellement sur la timeline).',
+      inputSchema: z.object({
+        stockId: z.string().min(1),
+        addToTimeline: z.boolean().default(true),
+        start: z.number().min(0).optional(),
+        trackId: z.string().optional(),
+      }),
+    },
+    async ({ stockId, addToTimeline, start, trackId }) => {
+      try {
+        const { asset, item, creditsPath } = await downloadStockAsset({ stockId, workspaceDir });
+        store.addMediaAsset(asset, 'mcp');
+
+        let placement: { clipId: string; trackId: string; start: number } | null = null;
+        if (addToTimeline) {
+          const placed = store.addMediaClip({ mediaId: asset.id, start, trackId }, 'mcp');
+          placement = { clipId: placed.clip.id, trackId: placed.trackId, start: placed.clip.start };
+        }
+
+        return okJson({
+          asset,
+          placement,
+          attribution: item.attribution,
+          creditsPath,
+          totalDuration: store.getTotalDuration(),
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'scan_local_media',
+    {
+      title: 'Scanner les médias locaux',
+      description: 'Indexe les vidéos, images et audios présents dans les dossiers autorisés (avec cache ffprobe incrémental).',
+      inputSchema: z.object({
+        scanDirs: z.array(z.string().min(1)).optional().describe('Sous-dossiers optionnels à scanner'),
+      }),
+    },
+    async ({ scanDirs }) => {
+      try {
+        const stats = await scanLocalMedia({ workspaceDir, allowedDirs, scanDirs });
+        return okJson(stats);
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'search_local_media',
+    {
+      title: 'Rechercher dans les médias locaux',
+      description: 'Recherche parmi les rushs locaux indexés par nom, dossier, type, orientation (landscape/portrait/square), durée et audio.',
+      inputSchema: z.object({
+        query: z.string().optional(),
+        kind: z.enum(['video', 'image', 'audio']).optional(),
+        orientation: z.enum(['landscape', 'portrait', 'square']).optional(),
+        minDuration: z.number().min(0).optional(),
+        maxDuration: z.number().min(0).optional(),
+        hasAudio: z.boolean().optional(),
+        limit: z.number().int().min(1).max(50).default(20),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async (args) => {
+      try {
+        const results = await searchLocalMedia({ workspaceDir, allowedDirs, ...args });
+        return okJson(results);
+      } catch (err) {
+        return errResult(err);
+      }
     },
   );
 
