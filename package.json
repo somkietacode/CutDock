@@ -10,7 +10,7 @@
     "node": ">=20.0.0"
   },
   "bin": {
-    "cutdock": "./dist/mcp/server.js"
+    "cutdock": "dist/mcp/server.js"
   },
   "scripts": {
     "dev": "tsx src/mcp/server.ts",
