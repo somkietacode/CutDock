@@ -2,9 +2,27 @@
   "name": "cutdock",
   "version": "0.2.0",
   "mcpName": "io.github.somkietacode/cutdock",
-  "files": ["dist", "public", "README.md", "LICENSE"],
   "description": "Open-source hybrid Human + AI multi-track video studio powered by MCP and FFmpeg.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/somkietacode/CutDock.git"
+  },
+  "homepage": "https://github.com/somkietacode/CutDock#readme",
+  "bugs": {
+    "url": "https://github.com/somkietacode/CutDock/issues"
+  },
+  "keywords": [
+    "mcp",
+    "video",
+    "ffmpeg",
+    "video-editing",
+    "ai",
+    "subtitles",
+    "tts",
+    "karaoke",
+    "timeline"
+  ],
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
@@ -12,6 +30,12 @@
   "bin": {
     "cutdock": "dist/mcp/server.js"
   },
+  "files": [
+    "dist",
+    "public",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "dev": "tsx src/mcp/server.ts",
     "dev:ui": "tsx src/bridge/server.ts",
