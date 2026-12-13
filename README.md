@@ -1,83 +1,109 @@
 # CutDock
 
-**Éditeur vidéo multi-pistes open source, local-first et hybride Humain + IA**, pilotable via **MCP (Model Context Protocol)** et propulsé par **FFmpeg**.
+[![CutDock CI](https://github.com/somkietacode/CutDock/actions/workflows/ci.yml/badge.svg)](https://github.com/somkietacode/CutDock/actions/workflows/ci.yml)
 
-* **Interface Web temps réel** (`Obsidian & Volt`) synchronisée en WebSocket avec l'agent IA.
-* **Timeline JSON unique** (`.cutdock.json`), montage 100 % non destructif avec `undo`/`redo` unifié.
-* **Serveur MCP `stdio`** (SDK TypeScript v2 + Zod v4) : 21 outils, 3 ressources, inspection visuelle par frames (`render_preview_frame`) et export MP4/WebM FFmpeg avec progression.
+**Open-source, local-first, hybrid Human + AI multi-track video editor**, powered by **MCP (Model Context Protocol)** and **FFmpeg**.
+
+* **Real-time Web UI** (`Obsidian & Volt` theme) synchronized over WebSocket with your MCP agent.
+* **Single JSON Timeline** (`.cutdock.json`), 100% non-destructive editing with unified `undo`/`redo`.
+* **MCP `stdio` Server** (TypeScript SDK v2 + Zod v4): **32 tools**, **3 resources**, visual frame inspection (`render_preview_frame`), and FFmpeg MP4/WebM export with live progress.
+* **Built-in Media Sourcing**: **Openverse** and **Wikimedia Commons** (no API key required), optional **Pexels** & **Pixabay** support with automatic `CREDITS.txt` attribution tracking, plus incremental local media indexing.
+* **Audio Intelligence**: native FFmpeg silence detection & auto jump-cut, local voiceover generation (**Kokoro-FastAPI / Speaches / Piper**), and timestamped subtitles (**Whisper**).
 
 ---
 
-## Prérequis
+## Requirements
 
 * **Node.js** `>= 20`
-* **FFmpeg** et **FFprobe** disponibles dans le `PATH`
+* **FFmpeg** and **FFprobe** available in `PATH`
 
-## Installation rapide
+## Installation & Verification
 
 ```bash
 git clone https://github.com/somkietacode/CutDock.git
-cd cutdock
+cd CutDock
 npm install
 npm run build
+npx tsx --test tests/*.test.ts
 ```
 
-### Lancer uniquement l'interface web (mode studio local)
+### Launch the Web UI standalone (without an MCP client)
 
 ```bash
 npm run dev:ui
-# Ouvre http://127.0.0.1:4173
-```
-
-### Tester le moteur et le store
-
-```bash
-npx tsx --test tests/*.test.ts
+# Open http://127.0.0.1:4173
 ```
 
 ---
 
-## Configuration MCP (Claude Desktop / Cursor / Claude Code)
+## MCP Configuration (Claude Desktop / Cursor / Claude Code)
 
-Ajoute cette entrée dans ta configuration MCP (`claude_desktop_config.json` ou `.mcp.json`) :
+Add this entry to your MCP configuration (`claude_desktop_config.json` or `.mcp.json`):
 
 ```json
 {
   "mcpServers": {
     "cutdock": {
       "command": "node",
-      "args": ["/chemin/absolu/vers/cutdock/dist/mcp/server.js"],
+      "args": ["/absolute/path/to/CutDock/dist/mcp/server.js"],
       "env": {
-        "CUTDOCK_WORKSPACE": "/chemin/absolu/vers/mes-projets-video",
-        "CUTDOCK_ALLOWED_DIRS": "/chemin/absolu/vers/mes-rushs"
+        "CUTDOCK_WORKSPACE": "/absolute/path/to/your-video-workspace",
+        "CUTDOCK_ALLOWED_DIRS": "/absolute/path/to/your-local-footage"
       }
     }
   }
 }
 ```
 
-> Dès que le client MCP démarre `cutdock`, l'interface visuelle est automatiquement accessible sur **`http://127.0.0.1:4173`** (vérifiable via l'outil `get_project_state`).
-
-### Variables d'environnement
-
-| Variable | Défaut | Rôle |
-| :--- | :--- | :--- |
-| `CUTDOCK_WORKSPACE` | `./workspace` | Dossier sandbox où sont stockés médias, projets et exports |
-| `CUTDOCK_ALLOWED_DIRS` | *(vide)* | Dossiers supplémentaires autorisés en lecture pour `import_media` (séparés par `:` sur Linux/macOS ou `;` sur Windows) |
-| `CUTDOCK_HOST` | `127.0.0.1` | Adresse d'écoute du pont HTTP/WebSocket |
-| `CUTDOCK_PORT` | `4173` | Port HTTP/WebSocket de l'UI (fallback sur un port libre si occupé) |
-| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | Chemins personnalisés vers les binaires FFmpeg |
+> As soon as your MCP client starts `cutdock`, the live visual studio is automatically available at **`http://127.0.0.1:4173`** (or check `uiUrl` via `get_project_state`).
 
 ---
 
-## Outils MCP disponibles
+## Environment Variables
 
-* **Projet & Diagnostic :** `get_project_state`, `set_project_settings`, `undo_redo`, `save_load_project`
-* **Médias & Pistes :** `import_media`, `remove_media`, `add_track`, `patch_track`
-* **Montage :** `add_clip`, `add_text_clip`, `move_clip`, `trim_clip`, `split_clip`, `duplicate_clip`, `delete_clip`
-* **Effets & Voix :** `set_clip_transform`, `set_clip_filters`, `set_voice_fx`, `set_clip_text`
-* **Vision & Export :** `render_preview_frame`, `export_video`
+### Core & Web Bridge
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `CUTDOCK_WORKSPACE` | `./workspace` | Sandboxed directory for media, projects, exports, `CREDITS.txt`, and local index |
+| `CUTDOCK_ALLOWED_DIRS` | *(empty)* | Additional readable directories for `import_media` / `scan_local_media` (`:` on Linux/macOS, `;` on Windows) |
+| `CUTDOCK_HOST` | `127.0.0.1` | Host address for the HTTP/WebSocket bridge |
+| `CUTDOCK_PORT` | `4173` | Web UI port (automatically falls back to a free port if already in use) |
+| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | Custom paths to FFmpeg binaries |
 
-## Licence
+### Stock Media Sourcing (Optional)
+| Variable | Default | Description |
+| :--- | :--- | :--- |
+| `PEXELS_API_KEY` | *(empty)* | Enables Pexels HD photo & video search |
+| `PIXABAY_API_KEY` | *(empty)* | Enables Pixabay HD photo & video search |
+
+*(Openverse and Wikimedia Commons work out of the box with no API key.)*
+
+### Voiceover & Transcription (Optional)
+| Variable | Description |
+| :--- | :--- |
+| `CUTDOCK_TTS_URL` | OpenAI-compatible `/v1/audio/speech` endpoint (e.g. `Kokoro-FastAPI` or `Speaches`) |
+| `CUTDOCK_TTS_MODEL` / `CUTDOCK_TTS_API_KEY` | Optional model name and API key for the TTS server |
+| `CUTDOCK_PIPER_BIN` + `CUTDOCK_PIPER_MODEL` | Offline CPU alternative using `piper` CLI and an `.onnx` voice model |
+| `CUTDOCK_STT_URL` | OpenAI-compatible `/v1/audio/transcriptions` endpoint (e.g. `Speaches` / `whisper.cpp` server) |
+| `CUTDOCK_STT_MODEL` / `CUTDOCK_STT_API_KEY` | Optional model name and API key for the STT server |
+| `CUTDOCK_WHISPER_BIN` + `CUTDOCK_WHISPER_MODEL` | Offline CLI alternative (`whisper-cli` / `whisper`) |
+
+---
+
+## MCP Tools Overview (32 Tools)
+
+* **Project & Diagnostics:** `get_project_state`, `set_project_settings`, `undo_redo`, `save_load_project`
+* **Media & Tracks:** `import_media`, `remove_media`, `add_track`, `patch_track`
+* **Timeline Editing:** `add_clip`, `add_text_clip`, `move_clip`, `trim_clip`, `split_clip`, `duplicate_clip`, `delete_clip`
+* **Effects, Text & Voice:** `set_clip_transform`, `set_clip_filters`, `set_voice_fx`, `set_clip_text`
+* **Stock & Local Sourcing:** `get_sourcing_capabilities`, `search_stock_media`, `preview_stock_thumbnail`, `import_stock_media`, `scan_local_media`, `search_local_media`
+* **Audio AI & Subtitles:** `get_audio_ai_capabilities`, `detect_silences`, `auto_cut_silences`, `generate_voiceover`, `auto_subtitle`
+* **Vision & Export:** `render_preview_frame`, `export_video`
+
+**Exposed MCP Resources:** `cutdock://timeline`, `cutdock://library`, `cutdock://presets`
+
+---
+
+## License
 
 MIT
