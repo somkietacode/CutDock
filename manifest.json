@@ -1,0 +1,45 @@
+{
+  "manifest_version": "0.3",
+  "name": "cutdock",
+  "display_name": "CutDock — AI Video Studio",
+  "version": "0.1.0",
+  "description": "Local-first multi-track AI video editor powered by FFmpeg and live Web UI.",
+  "author": {
+    "name": "somkietacode",
+    "url": "https://github.com/somkietacode/CutDock"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/somkietacode/CutDock.git"
+  },
+  "homepage": "https://github.com/somkietacode/CutDock",
+  "license": "MIT",
+  "compatibility": {
+    "claude_desktop": ">=1.0.0",
+    "platforms": ["darwin", "win32", "linux"],
+    "runtimes": {
+      "node": ">=20.0.0"
+    }
+  },
+  "user_config": {
+    "workspace": {
+      "type": "directory",
+      "title": "Video Workspace Folder",
+      "description": "Folder where CutDock stores imported media, projects, CREDITS.txt and exports.",
+      "required": true,
+      "default": "${HOME}/CutDock"
+    }
+  },
+  "server": {
+    "type": "node",
+    "entry_point": "dist/mcp/server.js",
+    "mcp_config": {
+      "command": "node",
+      "args": ["${__dirname}/dist/mcp/server.js"],
+      "env": {
+        "CUTDOCK_WORKSPACE": "${user_config.workspace}"
+      }
+    }
+  },
+  "tools_generated": true
+}

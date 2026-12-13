@@ -1,0 +1,21 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.somkietacode/cutdock",
+  "title": "CutDock",
+  "description": "Local-first multi-track AI video editor powered by FFmpeg and live Web UI.",
+  "repository": {
+    "url": "https://github.com/somkietacode/CutDock",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "cutdock",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

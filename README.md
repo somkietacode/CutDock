@@ -17,6 +17,16 @@
 * **Node.js** `>= 20`
 * **FFmpeg** and **FFprobe** available in `PATH`
 
+## One-Click Install
+
+[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_CutDock-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=cutdock&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22cutdock%22%5D%7D)
+[![Install in Cursor](https://img.shields.io/badge/Cursor-Install_CutDock-000000?style=flat-square)](https://cursor.com/en-US/install-mcp?name=cutdock&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImN1dGRvY2siXX0=)
+
+* **Claude Cowork / Claude Desktop:** Download `cutdock-0.1.0.mcpb` from [GitHub Releases](https://github.com/somkietacode/CutDock/releases) and drag it into **Settings → Extensions**.
+* **Claude Code:** `claude mcp add cutdock -- npx -y cutdock`
+* **Codex:** `codex mcp add cutdock -- npx -y cutdock`
+
+
 ## Installation & Verification
 
 ```bash
