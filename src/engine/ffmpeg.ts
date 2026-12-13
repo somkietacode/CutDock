@@ -4,8 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Clip, Project, RATIOS, Track, clamp, durOf, uid } from '../schema/timeline.js';
+import { MAX_EXPORT_DIMENSION, MIN_EXPORT_DIMENSION, resolveExportProfile } from './presets.js';
 
 const execFileAsync = promisify(execFile);
+
 
 const FFMPEG_BIN = process.env.FFMPEG_PATH || 'ffmpeg';
 const FFPROBE_BIN = process.env.FFPROBE_PATH || 'ffprobe';
@@ -206,7 +208,8 @@ function buildVisualChain(clip: Clip, inputIdx: number, W: number, H: number, fp
     steps.push(`fade=t=out:st=${Math.max(0, dur - clip.fadeOut).toFixed(3)}:d=${Math.min(clip.fadeOut, dur).toFixed(3)}:alpha=1`);
   }
 
-  steps.push(`setpts=PTS-STARTPTS+${clip.start.toFixed(3)}/TB`);
+  const offset = clip.start > 0 ? `+${clip.start.toFixed(3)}/TB` : '';
+  steps.push(`setpts=PTS-STARTPTS${offset}`);
   return `[${inputIdx}:v]${steps.join(',')}[v${inputIdx}]`;
 }
 
@@ -292,33 +295,50 @@ function buildAudioChain(clip: Clip, track: Track, inputIdx: number, outLabel: s
   return `[${inputIdx}:a]${steps.join(',')}[${outLabel}]`;
 }
 
-function compileFfmpegArgs(
+export function compileFfmpegArgs(
   project: Project,
-  options: { width: number; height: number; fps: number; includeAudio: boolean; singleFrame?: boolean },
+  options: {
+    width: number;
+    height: number;
+    fps: number;
+    includeAudio: boolean;
+    /** Durée imposée du graphe (aperçu d'une seule image). */
+    forceDuration?: number;
+    /** `false` = export audio seul : aucun nœud/clip visuel dans le graphe. */
+    includeVideo?: boolean;
+  },
 ): { inputArgs: string[]; filterComplex: string; mapArgs: string[] } {
-  const { width: W, height: H, fps, includeAudio, singleFrame } = options;
-  const total = Math.max(0.1, totalDurationOf(project));
+  const { width: W, height: H, fps, includeAudio, forceDuration, includeVideo = true } = options;
+  const total = Math.max(0.1, forceDuration ?? totalDurationOf(project));
   const assetById = new Map(project.library.map((a) => [a.id, a]));
 
   const inputArgs: string[] = [];
-  const filterParts: string[] = [`color=c=black:s=${W}x${H}:d=${total.toFixed(3)}:r=${fps}[base0]`];
+  // Audio seul : pas de base visuelle (ffmpeg 8 refuse un label non consommé).
+  const filterParts: string[] = includeVideo ? [`color=c=black:s=${W}x${H}:d=${total.toFixed(3)}:r=${fps}[base0]`] : [];
 
   let vLayer = 'base0';
   let vStep = 0;
   let inputIdx = 0;
   const audioLabels: string[] = [];
 
-  // Pistes de bas en haut (index 0 = couche supérieure)
-  for (let i = project.tracks.length - 1; i >= 0; i -= 1) {
-    const track = project.tracks[i];
-    if (track.hidden) continue;
+  // Empilement explicite : les pistes texte (sous-titres, titres) sont
+  // toujours incrustées AU-DESSUS des pistes vidéo, quel que soit leur
+  // ordre dans le projet. L'ordre relatif est conservé au sein de chaque groupe.
+  const visible = project.tracks.filter((t) => !t.hidden);
+  const orderedTracks = includeVideo
+    ? [...visible.filter((t) => t.type !== 'text').reverse(), ...visible.filter((t) => t.type === 'text').reverse()]
+    : visible.filter((t) => t.type === 'audio');
 
+  for (const track of orderedTracks) {
     const clips = [...track.clips].sort((a, b) => a.start - b.start);
     for (const clip of clips) {
       const dur = durOf(clip);
 
+      // Audio seul : seuls les clips audio ouvrent une entrée ffmpeg (sinon
+      // `inputIdx` dérive par rapport aux `-i` réellement ajoutés).
+      if (!includeVideo && clip.kind !== 'audio') continue;
+
       if (clip.kind === 'text') {
-        if (singleFrame && clip.start > 0.1) continue;
         const dt = buildDrawtextFilter(clip, W, H);
         if (dt) {
           vStep += 1;
@@ -353,8 +373,10 @@ function compileFfmpegArgs(
       const nextLabel = `base${vStep}`;
       const ox = Math.round(clip.x * W);
       const oy = Math.round(clip.y * H);
+      const overlayStart = Math.max(0, clip.start);
+      const overlayEnd = Math.max(overlayStart + 0.001, clip.start + dur);
       filterParts.push(
-        `[${vLayer}][v${inputIdx}]overlay=x=(W-w)/2+(${ox}):y=(H-h)/2+(${oy}):eof_action=pass:enable='between(t,${clip.start.toFixed(3)},${(clip.start + dur).toFixed(3)})'[${nextLabel}]`,
+        `[${vLayer}][v${inputIdx}]overlay=x=(W-w)/2+(${ox}):y=(H-h)/2+(${oy}):eof_action=pass:enable='between(t,${overlayStart.toFixed(3)},${overlayEnd.toFixed(3)})'[${nextLabel}]`,
       );
       vLayer = nextLabel;
 
@@ -372,15 +394,23 @@ function compileFfmpegArgs(
     }
   }
 
-  filterParts.push(`[${vLayer}]format=yuv420p[vout]`);
-  const mapArgs: string[] = ['-map', '[vout]'];
+  // Aperçu : extraction ANCRÉE. `trim` sélectionne la fenêtre à l'instant
+  // demandé (PTS globaux conservés jusqu'ici pour `enable`/drawtext), puis
+  // `setpts=PTS-STARTPTS` recale cette image en PTS 0. Un setpts négatif en
+  // sortie ferait jeter l'image par ffmpeg 8 (JPEG noir).
+  const mapArgs: string[] = [];
+  if (includeVideo) {
+    filterParts.push(`[${vLayer}]format=yuv420p[vout]`);
+    mapArgs.push('-map', '[vout]');
+  }
 
   if (includeAudio && audioLabels.length > 0) {
-    if (audioLabels.length === 1) {
-      filterParts.push(`${audioLabels[0]}apad=whole_dur=${total.toFixed(3)}[aout]`);
-    } else {
-      filterParts.push(`${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest:normalize=0,apad=whole_dur=${total.toFixed(3)}[aout]`);
-    }
+    const mix = audioLabels.length === 1
+      ? audioLabels[0]
+      : `${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest:normalize=0`;
+    // Normalisation EBU R128 du mix (voix off + ambiances) : garantit le niveau
+    // perçu à l'export quel que soit le nombre de pistes et leurs gains.
+    filterParts.push(`${mix}loudnorm=I=-16:TP=-1.5:LRA=11,aresample=48000,apad=whole_dur=${total.toFixed(3)}[aout]`);
     mapArgs.push('-map', '[aout]');
   }
 
@@ -401,18 +431,27 @@ export async function renderPreviewFrame(
   const W = Math.max(2, Math.round((rawW * scale) / 2) * 2);
   const H = Math.max(2, Math.round((rawH * scale) / 2) * 2);
 
-  // Sous-projet instantané centré sur atTime -> rendu rapide (< 0.5 s)
+  // Sous-projet instantané : seuls les clips présents à atTime sont conservés,
+  // réduits à une fenêtre de ~0,1 s sur [0, 0.1]. Les clips visuels sont
+  // recalés à `start=0` (le graphe est lu à son PTS 0) ; les textes gardent
+  // leur `start` global (drawtext lit `t` en temps global).
+  // NE PAS ré-ancrer le graphe (setpts négatif / trim après overlay) : ffmpeg
+  // 8 jetait alors l'image et écrivait un JPEG noir.
   const sliceProject: Project = structuredClone(project);
   for (const track of sliceProject.tracks) {
-    track.clips = track.clips
-      .filter((c) => atTime >= c.start && atTime < c.start + durOf(c))
-      .map((c) => {
-        const local = atTime - c.start;
-        const dur = durOf(c);
+    const kept: Clip[] = [];
+    for (const c of track.clips) {
+      const dur = durOf(c);
+      if (!(atTime >= c.start && atTime < c.start + dur)) continue;
+      const local = atTime - c.start;
+      if (c.kind === 'text') {
+        // `start` reste l'instant global : drawtext s'appuie dessus.
+        kept.push({ ...c, in: c.in + local, out: c.in + local + 0.1 });
+      } else {
         let fadeAlpha = 1;
         if (c.fadeIn > 0 && local < c.fadeIn) fadeAlpha = Math.min(fadeAlpha, local / c.fadeIn);
         if (c.fadeOut > 0 && local > dur - c.fadeOut) fadeAlpha = Math.min(fadeAlpha, (dur - local) / c.fadeOut);
-        return {
+        kept.push({
           ...c,
           start: 0,
           in: c.in + local,
@@ -420,8 +459,10 @@ export async function renderPreviewFrame(
           opacity: clamp(c.opacity * fadeAlpha, 0, 1),
           fadeIn: 0,
           fadeOut: 0,
-        };
-      });
+        });
+      }
+    }
+    track.clips = kept;
   }
 
   const tmpOut = path.join(os.tmpdir(), `cutdock-frame-${uid()}.jpg`);
@@ -431,13 +472,20 @@ export async function renderPreviewFrame(
       height: H,
       fps: 25,
       includeAudio: false,
-      singleFrame: true,
+      // Le slice a déjà réduit chaque piste à [0, 0.1] s : la première image
+      // du graphe EST l'image demandée (aucun setpts négatif).
+      forceDuration: 3,
     });
 
     await execFileAsync(
       FFMPEG_BIN,
-      ['-y', ...inputArgs, '-filter_complex', filterComplex, ...mapArgs, '-frames:v', '1', '-q:v', '4', tmpOut],
-      { timeout: 20000, maxBuffer: 8 * 1024 * 1024 },
+      [
+        '-y', ...inputArgs, '-filter_complex', filterComplex, ...mapArgs,
+        // `-ss 0` avant la sortie : avec `-frames:v 1`, ffmpeg 8 peut sinon
+        // jeter toutes les images (sortie vide) et produire un JPEG noir.
+        '-frames:v', '1', '-ss', '0', '-q:v', '4', tmpOut,
+      ],
+      { timeout: 300000, maxBuffer: 8 * 1024 * 1024 },
     );
 
     const buf = await fs.readFile(tmpOut);
@@ -447,38 +495,123 @@ export async function renderPreviewFrame(
   }
 }
 
-export async function exportProject(options: {
+export interface ExportOptions {
   project: Project;
   outputPath: string;
   fps?: number;
   onProgress?: (progress: number) => void;
   signal?: AbortSignal;
-}): Promise<{ outputPath: string; duration: number; sizeBytes: number }> {
-  const { project, outputPath, fps = 30, onProgress, signal } = options;
-  const total = totalDurationOf(project);
-  if (total <= 0) {
+  /** Résolution de sortie custom (paire, 240..4320). Défaut : ratio du projet. */
+  width?: number;
+  height?: number;
+  /** Export audio seul (m4a/mp3) : aucune piste vidéo mappée. */
+  audioOnly?: boolean;
+  /** Trim sur la timeline complète (secondes, base timeline). */
+  range?: { start: number; end: number };
+  /** Nom du profil d'export (`tiktok`, `reels`, `shorts`, `youtube`, `master`). */
+  profile?: string;
+}
+
+const AUDIO_ONLY_EXTS = new Set(['.m4a', '.mp3', '.aac', '.wav', '.ogg']);
+
+function assertExportDimension(name: 'width' | 'height', value: number): number {
+  if (!Number.isInteger(value) || value % 2 !== 0) {
+    throw new Error(`Résolution d’export invalide : ${name}=${value} doit être un entier pair.`);
+  }
+  if (value < MIN_EXPORT_DIMENSION || value > MAX_EXPORT_DIMENSION) {
+    throw new Error(
+      `Résolution d’export invalide : ${name}=${value} hors bornes (${MIN_EXPORT_DIMENSION}..${MAX_EXPORT_DIMENSION}).`,
+    );
+  }
+  return value;
+}
+
+export async function exportProject(
+  options: ExportOptions,
+): Promise<{ outputPath: string; duration: number; sizeBytes: number }> {
+  const { project, outputPath, fps: fpsOption, onProgress, signal, width, height, audioOnly = false, range, profile } = options;
+
+  const timelineTotal = totalDurationOf(project);
+  if (timelineTotal <= 0) {
     throw new Error('La timeline est vide : ajoutez au moins un clip avant d’exporter.');
   }
 
-  const [W, H] = RATIOS[project.ratio] ?? RATIOS['16:9'];
+  // Trim (base timeline) : décalage `-ss` en entrée, durée `-t` en sortie.
+  const tStart = range ? Number(range.start) : 0;
+  const tEnd = range ? Number(range.end) : timelineTotal;
+  if (!Number.isFinite(tStart) || !Number.isFinite(tEnd) || tStart < 0 || tEnd <= tStart) {
+    throw new Error(
+      `Plage d’export invalide : [${range?.start ?? 0}, ${range?.end ?? timelineTotal}] (attendu 0 <= start < end).`,
+    );
+  }
+  const total = Math.min(tEnd, timelineTotal) - tStart;
+  if (total <= 0) {
+    throw new Error('Plage d’export vide : la plage demandée est hors de la timeline.');
+  }
+
+  const resolvedProfile = profile ? resolveExportProfile(profile) : null;
+
+  let W: number;
+  let H: number;
+  if (width !== undefined || height !== undefined) {
+    const [defW, defH] = RATIOS[project.ratio] ?? RATIOS['16:9'];
+    const rawW = width ?? resolvedProfile?.width ?? defW;
+    const rawH = height ?? resolvedProfile?.height ?? defH;
+    W = assertExportDimension('width', rawW);
+    H = assertExportDimension('height', rawH);
+  } else if (resolvedProfile) {
+    W = resolvedProfile.width;
+    H = resolvedProfile.height;
+  } else {
+    [W, H] = RATIOS[project.ratio] ?? RATIOS['16:9'];
+  }
+
+  const fps = fpsOption ?? resolvedProfile?.fps ?? 30;
   await fs.mkdir(path.dirname(outputPath), { recursive: true });
 
+  // Audio seul : graphe compilé sans nœuds vidéo (ffmpeg 8 refuse tout label
+  // de filtre non consommé).
   const { inputArgs, filterComplex, mapArgs } = compileFfmpegArgs(project, {
     width: W,
     height: H,
     fps,
     includeAudio: true,
+    includeVideo: !audioOnly,
   });
 
   const ext = path.extname(outputPath).toLowerCase();
-  const codecArgs =
-    ext === '.webm'
-      ? ['-c:v', 'libvpx-vp9', '-crf', '30', '-b:v', '0', '-c:a', 'libopus']
-      : ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'];
+  if (audioOnly && !AUDIO_ONLY_EXTS.has(ext)) {
+    throw new Error(`Export audio seul : extension ${ext || '(aucune)'} non supportée (utilisez .m4a ou .mp3).`);
+  }
+  if (!audioOnly && ext === '.webm' && resolvedProfile) {
+    throw new Error('Le profil d’export sélectionné produit un MP4 : extension .webm incompatible.');
+  }
+
+  const codecArgs = audioOnly
+    ? resolvedProfile
+      ? resolvedProfile.audioOnlyCodecArgs
+      : ext === '.mp3'
+        ? ['-c:a', 'libmp3lame', '-b:a', '192k', '-vn']
+        : ['-c:a', 'aac', '-b:a', '192k', '-vn', '-movflags', '+faststart']
+    : resolvedProfile
+      ? resolvedProfile.codecArgs
+      : ext === '.webm'
+        ? ['-c:v', 'libvpx-vp9', '-crf', '30', '-b:v', '0', '-c:a', 'libopus']
+        : ['-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart'];
+
+  // Sans plage : comportement historique (aucun trim). Avec plage : `-ss` en
+  // entrée (décodage rapide) et `-t` = durée de la plage en sortie.
+  const trimInputArgs = tStart > 0 ? ['-ss', tStart.toFixed(3), ...inputArgs] : inputArgs;
+  const audioMissing = audioOnly && !filterComplex.includes('[aout]');
+  if (!audioMissing && resolvedProfile?.maxDurationSec && total > resolvedProfile.maxDurationSec) {
+    throw new Error(
+      `Durée ${total.toFixed(1)}s supérieure à la limite du profil ${resolvedProfile.name} (${resolvedProfile.maxDurationSec}s).`,
+    );
+  }
 
   const args = [
     '-y',
-    ...inputArgs,
+    ...trimInputArgs,
     '-filter_complex',
     filterComplex,
     ...mapArgs,
@@ -490,6 +623,9 @@ export async function exportProject(options: {
     '-nostats',
     outputPath,
   ];
+  if (audioMissing) {
+    throw new Error('Export audio seul impossible : la timeline ne contient aucune piste audio audible.');
+  }
 
   await new Promise<void>((resolve, reject) => {
     const child = spawn(FFMPEG_BIN, args, { stdio: ['ignore', 'pipe', 'pipe'] });

@@ -168,11 +168,13 @@ describe('FFmpeg Engine (intégration)', async () => {
 
       const outProbe = await probeMedia(outMp4);
       assert.equal(outProbe.kind, 'video');
-      assert.equal(outProbe.width, 1280);
-      assert.equal(outProbe.height, 720);
+      assert.equal(outProbe.width, 1920);
+      assert.equal(outProbe.height, 1080);
       assert.equal(outProbe.hasAudio, true);
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
     }
   });
+
+
 });

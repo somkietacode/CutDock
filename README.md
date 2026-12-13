@@ -1,61 +1,93 @@
 # CutDock
 
 [![CutDock CI](https://github.com/somkietacode/CutDock/actions/workflows/ci.yml/badge.svg)](https://github.com/somkietacode/CutDock/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/cutdock.svg?label=npm%20cutdock)](https://www.npmjs.com/package/cutdock)
 
-**Open-source, local-first, hybrid Human + AI multi-track video editor**, powered by **MCP (Model Context Protocol)** and **FFmpeg**.
+**Studio vidéo multi-pistes open-source, local-first et hybride (Humain + IA)**, propulsé par le **Model Context Protocol (MCP)** et **FFmpeg**.
 
-* **Real-time Web UI** (`Obsidian & Volt` theme) synchronized over WebSocket with your MCP agent.
-* **Single JSON Timeline** (`.cutdock.json`), 100% non-destructive editing with unified `undo`/`redo`.
-* **MCP `stdio` Server** (TypeScript SDK v2 + Zod v4): **32 tools**, **3 resources**, visual frame inspection (`render_preview_frame`), and FFmpeg MP4/WebM export with live progress.
-* **Built-in Media Sourcing**: **Openverse** and **Wikimedia Commons** (no API key required), optional **Pexels** & **Pixabay** support with automatic `CREDITS.txt` attribution tracking, plus incremental local media indexing.
-* **Audio Intelligence**: native FFmpeg silence detection & auto jump-cut, local voiceover generation (**Kokoro-FastAPI / Speaches / Piper**), and timestamped subtitles (**Whisper**).
+- **Interface web temps réel** synchronisée en WebSocket avec votre agent MCP (thème *Obsidian & Volt*).
+- **Une seule timeline JSON** (`.cutdock.json`), montage 100 % non destructif avec `undo` / `redo` unifiés.
+- **Serveur MCP `stdio`** (SDK TypeScript + Zod v4) : **38 tools**, **3 resources**, inspection visuelle de frames et export FFmpeg MP4/WebM avec progression live.
+- **Sous-titres** : import/export **SRT / VTT**, transcription **Whisper**, découpe automatique des cues.
+- **Audio** : détection de silences & jump-cut, voix off **TTS local** (Kokoro-FastAPI / Speaches / Piper), narration multi-segments, mesure **RMS / pic / LUFS** et normalisation **-16 LUFS**.
+- **Sourcing média** : **Openverse** et **Wikimedia Commons** (sans clé API), **Pexels** / **Pixabay** optionnels, attribution automatique dans `CREDITS.txt`, indexation locale incrémentale.
 
 ---
 
-## Requirements
+## Aperçu
 
-* **Node.js** `>= 20`
-* **FFmpeg** and **FFprobe** available in `PATH`
+![Timeline CutDock](docs/screenshots/ui-timeline.png)
 
-## One-Click Install
+*Timeline multi-pistes, stage 9:16, inspecteur : zoom ajusté à la fenêtre, import/export SRT, profils d’export.*
 
-[![Install in VS Code](https://img.shields.io/badge/VS_Code-Install_CutDock-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white)](https://vscode.dev/redirect/mcp/install?name=cutdock&config=%7B%22type%22%3A%22stdio%22%2C%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22cutdock%22%5D%7D)
-[![Install in Cursor](https://img.shields.io/badge/Cursor-Install_CutDock-000000?style=flat-square)](https://cursor.com/en-US/install-mcp?name=cutdock&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImN1dGRvY2siXX0=)
+| Studio karaoké | Vue mobile (390 px) |
+|---|---|
+| ![Studio karaoké](docs/screenshots/ui-karaoke.png) | ![Vue mobile](docs/screenshots/ui-karaoke-mobile.png) |
 
-* **Claude Cowork / Claude Desktop:** Download `cutdock-0.1.0.mcpb` from [GitHub Releases](https://github.com/somkietacode/CutDock/releases) and drag it into **Settings → Extensions**.
-* **Claude Code:** `claude mcp add cutdock -- npx -y cutdock`
-* **Codex:** `codex mcp add cutdock -- npx -y cutdock`
+*Mode karaoké : l’agent découpe le texte en pistes guidées, vous enregistrez chaque segment au micro ; la dérive est mesurée par le serveur.*
 
+---
 
-## Installation & Verification
+## Prérequis
+
+- **Node.js** `>= 20`
+- **FFmpeg** et **FFprobe** dans le `PATH` (ou via `FFMPEG_PATH` / `FFPROBE_PATH`)
+
+```bash
+# Linux (Debian/Ubuntu)
+sudo apt-get install -y ffmpeg
+# macOS
+brew install ffmpeg
+# Windows
+winget install Gyan.FFmpeg
+```
+
+---
+
+## Installation
+
+### Via npm (recommandé)
+
+```bash
+npx -y cutdock
+```
+
+Ou en global :
+
+```bash
+npm install -g cutdock
+cutdock
+```
+
+### Depuis les sources
 
 ```bash
 git clone https://github.com/somkietacode/CutDock.git
 cd CutDock
-npm install
+npm ci
 npm run build
-npx tsx --test tests/*.test.ts
+npm start        # serveur MCP (dist/mcp/server.js)
+npm run dev:ui   # interface web seule : http://127.0.0.1:4173
 ```
 
-### Launch the Web UI standalone (without an MCP client)
+### Intégrations rapides
 
-```bash
-npm run dev:ui
-# Open http://127.0.0.1:4173
-```
+- **Claude Code :** `claude mcp add cutdock -- npx -y cutdock`
+- **Codex :** `codex mcp add cutdock -- npx -y cutdock`
+- **Claude Desktop / Cowork :** téléchargez `cutdock-<version>.mcpb` depuis les [GitHub Releases](https://github.com/somkietacode/CutDock/releases) et glissez-le dans **Settings → Extensions**.
 
 ---
 
-## MCP Configuration (Claude Desktop / Cursor / Claude Code)
+## Configuration MCP
 
-Add this entry to your MCP configuration (`claude_desktop_config.json` or `.mcp.json`):
+Ajoutez l'entrée suivante dans `claude_desktop_config.json`, `.mcp.json` ou `~/.cursor/mcp.json` :
 
 ```json
 {
   "mcpServers": {
     "cutdock": {
-      "command": "node",
-      "args": ["/absolute/path/to/CutDock/dist/mcp/server.js"],
+      "command": "npx",
+      "args": ["-y", "cutdock"],
       "env": {
         "CUTDOCK_WORKSPACE": "/absolute/path/to/your-video-workspace",
         "CUTDOCK_ALLOWED_DIRS": "/absolute/path/to/your-local-footage"
@@ -65,55 +97,132 @@ Add this entry to your MCP configuration (`claude_desktop_config.json` or `.mcp.
 }
 ```
 
-> As soon as your MCP client starts `cutdock`, the live visual studio is automatically available at **`http://127.0.0.1:4173`** (or check `uiUrl` via `get_project_state`).
+> Dès le démarrage, le studio visuel est disponible sur **`http://127.0.0.1:4173`** (URL exacte dans `uiUrl` renvoyé par `get_project_state`).
+
+### Variables d'environnement
+
+| Variable | Défaut | Description |
+| :--- | :--- | :--- |
+| `CUTDOCK_WORKSPACE` | `./workspace` | Répertoire sandbox (médias, projets, exports, `CREDITS.txt`, index) |
+| `CUTDOCK_ALLOWED_DIRS` | *(vide)* | Dossiers lisibles supplémentaires (`:` Linux/macOS, `;` Windows) |
+| `CUTDOCK_HOST` / `CUTDOCK_PORT` | `127.0.0.1` / `4173` | Écoute HTTP/WebSocket de l'UI |
+| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | Chemins personnalisés des binaires |
+| `CUTDOCK_TTS_URL` | *(vide)* | Endpoint TTS compatible OpenAI `/v1/audio/speech` (Kokoro-FastAPI, Speaches) |
+| `CUTDOCK_TTS_MODEL` / `CUTDOCK_TTS_API_KEY` | `kokoro` / *(vide)* | Modèle et clé du serveur TTS |
+| `CUTDOCK_PIPER_BIN` + `CUTDOCK_PIPER_MODEL` | *(vide)* | Alternative TTS hors-ligne CPU (CLI `piper` + modèle `.onnx`) |
+| `CUTDOCK_STT_URL` | *(vide)* | Endpoint transcription `/v1/audio/transcriptions` (Speaches) |
+| `CUTDOCK_STT_MODEL` / `CUTDOCK_STT_API_KEY` | *(vide)* | Modèle et clé du serveur STT |
+| `CUTDOCK_WHISPER_BIN` + `CUTDOCK_WHISPER_MODEL` | *(vide)* | Alternative STT hors-ligne (`whisper-cli`) |
+| `PEXELS_API_KEY` / `PIXABAY_API_KEY` | *(vide)* | Active les sources stock correspondantes |
 
 ---
 
-## Environment Variables
+## MCP Tools (38)
 
-### Core & Web Bridge
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `CUTDOCK_WORKSPACE` | `./workspace` | Sandboxed directory for media, projects, exports, `CREDITS.txt`, and local index |
-| `CUTDOCK_ALLOWED_DIRS` | *(empty)* | Additional readable directories for `import_media` / `scan_local_media` (`:` on Linux/macOS, `;` on Windows) |
-| `CUTDOCK_HOST` | `127.0.0.1` | Host address for the HTTP/WebSocket bridge |
-| `CUTDOCK_PORT` | `4173` | Web UI port (automatically falls back to a free port if already in use) |
-| `FFMPEG_PATH` / `FFPROBE_PATH` | `ffmpeg` / `ffprobe` | Custom paths to FFmpeg binaries |
+**Projet & diagnostic**
+`get_project_state` · `set_project_settings` · `undo_redo` · `save_load_project`
 
-### Stock Media Sourcing (Optional)
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `PEXELS_API_KEY` | *(empty)* | Enables Pexels HD photo & video search |
-| `PIXABAY_API_KEY` | *(empty)* | Enables Pixabay HD photo & video search |
+**Média & pistes**
+`import_media` · `remove_media` · `add_track` · `patch_track`
 
-*(Openverse and Wikimedia Commons work out of the box with no API key.)*
+**Montage timeline**
+`add_clip` · `add_text_clip` · `move_clip` · `trim_clip` · `split_clip` · `duplicate_clip` · `delete_clip`
 
-### Voiceover & Transcription (Optional)
-| Variable | Description |
+**Effets, texte & voix**
+`set_clip_transform` · `set_clip_filters` · `set_voice_fx` · `set_clip_text`
+
+**Sourcing média**
+`get_sourcing_capabilities` · `search_stock_media` · `preview_stock_thumbnail` · `import_stock_media` · `scan_local_media` · `search_local_media`
+
+**Audio IA & sous-titres**
+`get_audio_ai_capabilities` · `detect_silences` · `auto_cut_silences` · `generate_voiceover` · `auto_subtitle` · **`import_subtitles`** · **`export_subtitles`** · **`generate_narration`** · **`audio_levels`**
+
+**Karaoké**
+`karaoke_prepare` · `karaoke_status`
+
+**Vision & export**
+`render_preview_frame` · **`export_video`** (étendu : profils, résolution custom, audio seul, plage)
+
+**Resources MCP :** `cutdock://timeline` · `cutdock://library` · `cutdock://presets`
+
+### Zoom sur les nouveaux tools
+
+| Tool | Rôle |
 | :--- | :--- |
-| `CUTDOCK_TTS_URL` | OpenAI-compatible `/v1/audio/speech` endpoint (e.g. `Kokoro-FastAPI` or `Speaches`) |
-| `CUTDOCK_TTS_MODEL` / `CUTDOCK_TTS_API_KEY` | Optional model name and API key for the TTS server |
-| `CUTDOCK_PIPER_BIN` + `CUTDOCK_PIPER_MODEL` | Offline CPU alternative using `piper` CLI and an `.onnx` voice model |
-| `CUTDOCK_STT_URL` | OpenAI-compatible `/v1/audio/transcriptions` endpoint (e.g. `Speaches` / `whisper.cpp` server) |
-| `CUTDOCK_STT_MODEL` / `CUTDOCK_STT_API_KEY` | Optional model name and API key for the STT server |
-| `CUTDOCK_WHISPER_BIN` + `CUTDOCK_WHISPER_MODEL` | Offline CLI alternative (`whisper-cli` / `whisper`) |
+| `import_subtitles` | Parse un contenu **SRT ou VTT** (format auto-détecté) et crée les clips texte synchronisés sur une piste texte, avec style (`size`, `color`, `pos`, `bg`). |
+| `export_subtitles` | Extrait les clips texte visibles et écrit `workspace/subtitles/<nom>.srt` ou `.vtt`. |
+| `generate_narration` | Synthétise **plusieurs segments TTS** (retry + nettoyage FFmpeg + normalisation LUFS) et peut les empiler bout à bout sur une piste audio (`addToTimeline`). |
+| `audio_levels` | Mesure **RMS, pic et LUFS** d'un clip ou du mix complet, et renvoie l'écart `gainToTargetDb` vers une cible (lecture seule). |
+| `export_video` | Profils plateforme, résolution custom (paires, 240–4320 px), `audioOnly`, trim `rangeStart`/`rangeEnd`, progression MCP `notifications/progress`. |
 
 ---
 
-## MCP Tools Overview (32 Tools)
+## Formats & ratios
 
-* **Project & Diagnostics:** `get_project_state`, `set_project_settings`, `undo_redo`, `save_load_project`
-* **Media & Tracks:** `import_media`, `remove_media`, `add_track`, `patch_track`
-* **Timeline Editing:** `add_clip`, `add_text_clip`, `move_clip`, `trim_clip`, `split_clip`, `duplicate_clip`, `delete_clip`
-* **Effects, Text & Voice:** `set_clip_transform`, `set_clip_filters`, `set_voice_fx`, `set_clip_text`
-* **Stock & Local Sourcing:** `get_sourcing_capabilities`, `search_stock_media`, `preview_stock_thumbnail`, `import_stock_media`, `scan_local_media`, `search_local_media`
-* **Audio AI & Subtitles:** `get_audio_ai_capabilities`, `detect_silences`, `auto_cut_silences`, `generate_voiceover`, `auto_subtitle`
-* **Vision & Export:** `render_preview_frame`, `export_video`
+Ratios de projet (`set_project_settings`) : `16:9`, `9:16`, `1:1`, `4:5`.
 
-**Exposed MCP Resources:** `cutdock://timeline`, `cutdock://library`, `cutdock://presets`
+Exports vidéo : **MP4 (H.264 / AAC)** ou **WebM** ; audio seul : **M4A** ou **MP3** (selon profil / `format` / `audioOnly`).
+Dimensions **paires** obligatoires pour `libx264` (validation stricte `240..4320`).
+
+## Profils d'export plateforme
+
+| Profil | Résolution | FPS | Débit vidéo | Débit audio | Durée max |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `tiktok` | 1080x1920 | 30 | 6000 kbps | 192 kbps | 10 min |
+| `reels` | 1080x1920 | 30 | 6000 kbps | 192 kbps | 90 s |
+| `shorts` | 1080x1920 | 30 | 8000 kbps | 192 kbps | 3 min |
+| `youtube` | 1920x1080 | 30 | 10000 kbps | 192 kbps | — |
+| `master` | 2160x3840 | 60 | 45000 kbps | 256 kbps | — |
+
+Sorties en `yuv420p` avec `-movflags +faststart`. Les overrides `width` / `height` / `fps` recompilent les débits (`maxrate` = 1,25×, `bufsize` = 2×).
+
+## Pipeline d'export
+
+```mermaid
+flowchart LR
+  A["Timeline JSON"] --> B["Résolution profil<br/>+ overrides paires"]
+  B --> C["filtre_complex FFmpeg<br/>vidéo + mix audio"]
+  C --> D["loudnorm -16 LUFS<br/>+ aresample 48 kHz"]
+  D --> E{"audioOnly ?"}
+  E -- oui --> F["M4A / MP3 (selon profil)<br/>-movflags +faststart"]
+  E -- non --> G["MP4 H.264 / WebM"]
+  F --> H["workspace/exports"]
+  G --> H
+  H --> I["Progression<br/>notifications/progress + WS export_progress"]
+```
+
+File d'attente interne (`src/engine/queue.ts`) : **un seul export actif à la fois**, retry automatique (`maxAttempts = 2`), progression projetée 0 → 95 % puis 100 % après vérification, annulation via `AbortSignal`.
 
 ---
 
-## License
+## Sous-titres
 
-MIT
+- **Whisper (STT)** : `auto_subtitle` pose les sous-titres synchronisés.
+- **Import / export** : `import_subtitles` / `export_subtitles` (SRT / VTT, timestamps à la milliseconde).
+- **Lisibilité** : découpe sur ponctuation puis espace (`splitCue` / `wrapText`) pour des cues courts et synchrones.
+
+## Narration / TTS
+
+- Moteur prioritaire : `CUTDOCK_TTS_URL` (Kokoro-FastAPI / Speaches), sinon `CUTDOCK_PIPER_BIN` + `CUTDOCK_PIPER_MODEL`.
+- Synthèse **par lots** (concurrence par défaut `3`), retry par segment, ordre d'entrée préservé.
+- Post-traitement FFmpeg en une passe : `highpass 85 Hz` → trim de silences → compression → `loudnorm I=-16:TP=-1.5:LRA=11`.
+- `generate_voiceover` (voix unique) et `generate_narration` (multi-segments) partagent ce pipeline ; `audio_levels` vérifie la cible.
+
+---
+
+## Tests
+
+```bash
+npm run typecheck               # TypeScript strict, zéro erreur
+npx tsx --test tests/*.test.ts  # unitaires + intégration FFmpeg
+```
+
+Suites : `subtitles`, `export-presets`, `narration-levels`, `phase3-audio`, `phase2-sourcing`, `store-and-ffmpeg`, `karaoke`.
+
+La CI (`.github/workflows/ci.yml`) exécute typecheck → build → tests sur Node 20 et 22 avec FFmpeg installé.
+
+---
+
+## Licence
+
+MIT — voir [LICENSE](LICENSE).

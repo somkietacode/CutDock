@@ -1,0 +1,148 @@
+name: CutDock Release
+
+# Publication npm + GitHub Release.
+# Déclencheurs :
+#   - push d'un tag `v*` (ex. v0.1.1)  -> publication automatique
+#   - workflow_dispatch               -> republication manuelle sur un tag existant
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+# Principe du moindre privilège : chaque job redéclare ce dont il a besoin.
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '20'
+  NPM_VERSION: '^11'
+
+jobs:
+  # ------------------------------------------------------------------
+  # (a) Vérification : rien n'est publié si le gate qualité échoue.
+  # ------------------------------------------------------------------
+  verify:
+    name: Vérifier (lint / typecheck / tests / build)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Mettre à jour npm (${{ env.NPM_VERSION }})
+        run: npm install --global "npm@${{ env.NPM_VERSION }}"
+
+      - name: Installer FFmpeg et polices système
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core
+
+      - name: Vérifier FFmpeg
+        run: ffmpeg -version && ffprobe -version
+
+      - name: Installer les dépendances (ci)
+        run: npm ci
+
+      - name: Vérification de la version (tag vs package.json)
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG="$(node -p "require('./package.json').version")"
+          TAG="${GITHUB_REF_NAME#v}"
+          echo "package.json=${PKG} | tag=${GITHUB_REF_NAME} (normalisé: ${TAG})"
+          if [ -z "${TAG}" ] || [ "${PKG}" != "${TAG}" ]; then
+            echo "::error::La version package.json (${PKG}) ne correspond pas au tag (${GITHUB_REF_NAME})."
+            exit 1
+          fi
+          if node -e "process.exit(require('./package.json').private ? 0 : 1)"; then
+            echo "::error::package.json est marqué private=true : publication npm impossible."
+            exit 1
+          fi
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Tests unitaires et d'intégration
+        run: npx tsx --test tests/*.test.ts
+
+      - name: Build
+        run: npm run build
+
+  # ------------------------------------------------------------------
+  # (b) Publication npm avec attestation de provenance (OIDC).
+  # ------------------------------------------------------------------
+  publish-npm:
+    name: Publier sur npm
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      id-token: write   # provenance Sigstore (trusted publishing / --provenance)
+      contents: read
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js ${{ env.NODE_VERSION }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          registry-url: https://registry.npmjs.org
+
+      - name: Mettre à jour npm (${{ env.NPM_VERSION }})
+        run: npm install --global "npm@${{ env.NPM_VERSION }}"
+
+      - name: Installer les dépendances (ci)
+        run: npm ci
+
+      - name: Build (prepublishOnly attend un dist/ frais)
+        run: npm run build
+
+      - name: Publication npm (provenance)
+        run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  # ------------------------------------------------------------------
+  # (c) GitHub Release avec notes générées automatiquement.
+  # ------------------------------------------------------------------
+  github-release:
+    name: Créer la GitHub Release
+    needs: publish-npm
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Créer la release
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 \
+            && gh release upload "${GITHUB_REF_NAME}" \
+                 "$(ls ./*.mcpb 2>/dev/null | head -n1)" --clobber \
+            || gh release create "${GITHUB_REF_NAME}" \
+                 --title "${GITHUB_REF_NAME}" \
+                 --generate-notes \
+                 --verify-tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

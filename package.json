@@ -1,6 +1,6 @@
 {
   "name": "cutdock",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "mcpName": "io.github.somkietacode/cutdock",
   "files": ["dist", "public", "README.md", "LICENSE"],
   "description": "Open-source hybrid Human + AI multi-track video studio powered by MCP and FFmpeg.",

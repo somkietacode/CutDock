@@ -34,3 +34,18 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 .idea/
+# Artefacts de diagnostic & captures de travail (ne jamais publier)
+shot*.png
+p_*.jpg
+preview-check.jpg
+frames*.mts
+smoke.mts
+ui*.cjs
+ui*.jsx
+dbg*.mts
+uicheck.cjs
+uiparse.cjs
+uiextract.cjs
+*.tmp.txt
+tr.txt
+all.txt

@@ -10,8 +10,24 @@ import {
   getAudioAiCapabilities,
   transcribeMedia,
 } from '../audio/intelligence.js';
+import {
+  buildKaraokeScript,
+  summary as karaokeSummary,
+  type KaraokeScript,
+  type KaraokeSource,
+} from '../audio/karaoke.js';
+import { measureLevels } from '../audio/levels.js';
+import { detectTtsEngine, generateNarration } from '../audio/narration.js';
 import { BridgeHandle, startBridgeServer } from '../bridge/server.js';
 import { capturePosterDataUrl, checkFfmpeg, exportProject, probeMedia, renderPreviewFrame } from '../engine/ffmpeg.js';
+import {
+  EXPORT_PROFILE_NAMES,
+  MAX_EXPORT_DIMENSION,
+  MIN_EXPORT_DIMENSION,
+  assertProfileContainer,
+  resolveExportProfile,
+} from '../engine/presets.js';
+import { SubtitleCue, cuesFromTextClips, parseSrt, parseVtt, toSrt, toVtt } from '../engine/subtitles.js';
 import {
   Clip,
   DEFAULT_FILTERS,
@@ -19,6 +35,7 @@ import {
   DEFAULT_TEXT,
   FILTER_PRESETS,
   MediaAsset,
+  Project,
   RatioSchema,
   TextPosSchema,
   TrackTypeSchema,
@@ -47,6 +64,45 @@ const allowedDirs = [
 
 const store = new ProjectStore();
 let bridge: BridgeHandle | null = null;
+
+/**
+ * Cache mémoire des scripts karaoké préparés (`karaoke_prepare`).
+ * Partagé avec le bridge via l'accesseur ci-dessous (enregistrement des prises).
+ */
+const KARAOKE_SCRIPTS = new Map<string, KaraokeScript>();
+export const karaokeScriptRegistry: ReadonlyMap<string, KaraokeScript> = KARAOKE_SCRIPTS;
+/** Nom des clips texte "guide" créés par karaoke_prepare (purge au re-prepare). */
+const KARAOKE_GUIDE_CLIP_NAME = 'Karaoké (guide)';
+
+/** Résout le chemin local explorable d'un clip de la timeline (anti-traversée). */
+function resolveKaraokeClipPath(project: Project, clipId: string): string {
+  for (const track of project.tracks) {
+    if (track.type !== 'audio' && track.type !== 'video') continue;
+    const clip = track.clips.find((c) => c.id === clipId);
+    if (!clip) continue;
+    if (!clip.sourcePath) {
+      throw new Error(`Le clip ${clipId} n’a pas de fichier source exploitable (clip texte ?).`);
+    }
+    return resolveAllowedInputPath(clip.sourcePath);
+  }
+  throw new Error(`Clip introuvable : ${clipId} (utilisez get_project_state pour lister les clips).`);
+}
+
+/** Récupère le texte associé à un clip (piste texte synchronisée), si présent. */
+function textOverlapping(project: Project, start: number, end: number): string {
+  const parts: string[] = [];
+  for (const track of project.tracks) {
+    if (track.type !== 'text' || track.hidden) continue;
+    for (const clip of track.clips) {
+      if (clip.kind !== 'text') continue;
+      const clipEnd = clip.start + durOf(clip);
+      if (clipEnd <= start || clip.start >= end) continue;
+      const content = clip.text?.content?.trim();
+      if (content) parts.push(content);
+    }
+  }
+  return parts.join(' ');
+}
 
 function isInsideDir(targetPath: string, rootDir: string): boolean {
   const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
@@ -87,6 +143,48 @@ function errResult(err: unknown) {
     isError: true,
     content: [{ type: 'text' as const, text: `Erreur CutDock : ${message}` }],
   };
+}
+
+/** Résout (ou crée) la piste texte cible d'un import de sous-titres. */
+function resolveTextTrackTarget(draft: Project, trackId?: string): { id: string; name: string } {
+  if (trackId) {
+    const target = draft.tracks.find((t) => t.id === trackId);
+    if (!target) throw new Error(`Piste texte introuvable : ${trackId}`);
+    if (target.type !== 'text') throw new Error(`La piste "${target.name}" n’est pas de type texte.`);
+    if (target.locked) throw new Error(`La piste "${target.name}" est verrouillée.`);
+    return { id: target.id, name: target.name };
+  }
+  const existing = draft.tracks.find((t) => t.type === 'text' && !t.locked);
+  if (existing) return { id: existing.id, name: existing.name };
+  const created = {
+    id: uid(),
+    type: 'text' as const,
+    name: `T${draft.tracks.filter((t) => t.type === 'text').length + 1}`,
+    muted: false,
+    hidden: false,
+    locked: false,
+    volume: 1,
+    clips: [],
+  };
+  draft.tracks.unshift(created);
+  return { id: created.id, name: created.name };
+}
+
+/** Parse du contenu SRT/VTT avec détection automatique si `format` est omis. */
+function parseSubtitleContent(content: string, format?: 'srt' | 'vtt' | 'auto'): SubtitleCue[] {
+  if (format === 'srt') return parseSrt(content);
+  if (format === 'vtt') return parseVtt(content);
+  const looksVtt = /^\uFEFF?\s*WEBVTT/i.test(content);
+  return looksVtt ? parseVtt(content) : parseSrt(content);
+}
+
+/** Retrouve un clip et sa piste dans le projet courant. */
+function findClipById(project: Project, clipId: string): { clip: Clip; trackId: string; trackType: 'video' | 'text' | 'audio' } {
+  for (const track of project.tracks) {
+    const clip = track.clips.find((c) => c.id === clipId);
+    if (clip) return { clip, trackId: track.id, trackType: track.type };
+  }
+  throw new Error(`Clip introuvable : ${clipId}`);
 }
 
 function createMcpServer(): McpServer {
@@ -1099,6 +1197,272 @@ function createMcpServer(): McpServer {
     },
   );
 
+  server.registerTool(
+    'import_subtitles',
+    {
+      title: 'Importer des sous-titres (SRT / VTT)',
+      description:
+        'Parse un contenu SRT ou WebVTT (format auto-détecté si omis) et crée les clips texte synchronisés sur une piste texte.',
+      inputSchema: z.object({
+        content: z.string().min(1).describe('Contenu brut du fichier SRT ou VTT'),
+        format: z.enum(['srt', 'vtt', 'auto']).default('auto').describe('Format source (auto = détection par en-tête WEBVTT)'),
+        trackId: z.string().optional().describe('Piste texte cible (défaut : première piste texte déverrouillée)'),
+        size: z.number().min(12).max(160).default(46),
+        color: z.string().default('#ffffff'),
+        pos: TextPosSchema.default('bottom'),
+        bg: z.string().default('#000000cc'),
+      }),
+    },
+    async ({ content, format, trackId, size, color, pos, bg }) => {
+      try {
+        const cues = parseSubtitleContent(content, format);
+        if (cues.length === 0) {
+          throw new Error('Aucun sous-titre exploitable trouvé dans le contenu fourni.');
+        }
+
+        const draft = store.getProject();
+        const track = resolveTextTrackTarget(draft, trackId);
+        const targetTrack = draft.tracks.find((t) => t.id === track.id);
+        if (!targetTrack) throw new Error(`Piste texte introuvable : ${track.id}`);
+
+        const created: Clip[] = [];
+        for (const cue of cues) {
+          const dur = Math.max(0.2, cue.end - cue.start);
+          const placedStart = resolvePlacement(targetTrack.clips, null, cue.start, dur);
+          if (placedStart === null) continue;
+
+          const subClip: Clip = {
+            id: uid(),
+            kind: 'text',
+            mediaId: null,
+            name: 'Sous-titre',
+            sourcePath: null,
+            url: null,
+            poster: null,
+            srcDuration: Math.max(3600, cue.end + 60),
+            start: Math.round(placedStart * 1000) / 1000,
+            in: 0,
+            out: Math.round(dur * 1000) / 1000,
+            volume: 1,
+            fadeIn: 0,
+            fadeOut: 0,
+            opacity: 1,
+            scale: 1,
+            x: 0,
+            y: 0,
+            muted: false,
+            filters: { ...DEFAULT_FILTERS },
+            fx: { ...DEFAULT_FX },
+            text: {
+              ...DEFAULT_TEXT,
+              content: cue.text,
+              size,
+              color,
+              pos,
+              bg,
+            },
+          };
+          targetTrack.clips.push(subClip);
+          created.push(subClip);
+        }
+
+        if (created.length > 0) {
+          store.replaceFromClient(draft, 'mcp');
+        }
+
+        return okJson({
+          format: format === 'auto' ? (/^\uFEFF?\s*WEBVTT/i.test(content) ? 'vtt' : 'srt') : format,
+          parsedCount: cues.length,
+          createdCount: created.length,
+          trackId: track.id,
+          trackName: track.name,
+          subtitles: created.map((c) => ({ id: c.id, start: c.start, duration: durOf(c), text: c.text.content })),
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'export_subtitles',
+    {
+      title: 'Exporter les sous-titres (SRT / VTT)',
+      description:
+        'Extrait les clips texte visibles de la timeline et les écrit dans workspace/subtitles au format SRT ou WebVTT.',
+      inputSchema: z.object({
+        format: z.enum(['srt', 'vtt']).default('srt'),
+        fileName: z.string().optional().describe('Nom du fichier dans workspace/subtitles (extension auto)'),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ format, fileName }) => {
+      try {
+        const cues = cuesFromTextClips(store.getProject().tracks);
+        if (cues.length === 0) {
+          throw new Error('Aucun clip texte visible à exporter dans la timeline.');
+        }
+
+        const ext = format === 'vtt' ? '.vtt' : '.srt';
+        const baseName = fileName ? path.basename(fileName, path.extname(fileName)) || 'subtitles' : 'subtitles';
+        const outPath = resolveSandboxFile('subtitles', `${baseName}${ext}`, ext);
+        await fs.mkdir(path.dirname(outPath), { recursive: true });
+        await fs.writeFile(outPath, format === 'vtt' ? toVtt(cues) : toSrt(cues), 'utf8');
+
+        return okJson({ path: outPath, format, count: cues.length, firstCue: cues[0] ?? null });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'generate_narration',
+    {
+      title: 'Générer une narration multi-segments (TTS)',
+      description:
+        'Synthétise plusieurs segments vocaux (moteur TTS local), les normalise LUFS et peut les placer bout à bout sur la timeline audio.',
+      inputSchema: z.object({
+        segments: z
+          .array(
+            z.object({
+              id: z.string().min(1),
+              text: z.string().min(1),
+              subtitle: z.string().optional(),
+            }),
+          )
+          .min(1)
+          .describe('Segments à synthétiser, dans l’ordre de lecture'),
+        voice: z.string().default('ff_siwis'),
+        rate: z.number().min(0.5).max(2).default(1),
+        targetLufs: z.number().max(-1).default(-16),
+        addToTimeline: z.boolean().default(false).describe('Ajouter chaque segment comme clip audio, bout à bout depuis 0'),
+      }),
+    },
+    async ({ segments, voice, rate, targetLufs, addToTimeline }) => {
+      try {
+        const detection = detectTtsEngine();
+        if (!detection.available) throw new Error(detection.hint);
+
+        const outDir = path.join(workspaceDir, 'narration');
+        const results = await generateNarration({ segments, outDir, voice, rate, targetLufs });
+        if (results.length === 0) {
+          throw new Error('Aucun segment de narration n’a été généré.');
+        }
+
+        const placedClips: { id: string; mediaId: string; trackId: string; start: number; duration: number }[] = [];
+        let totalDuration = 0;
+
+        if (addToTimeline) {
+          let cursor = 0;
+          for (const item of results) {
+            const probe = await probeMedia(item.filePath);
+            const asset: MediaAsset = {
+              id: uid(),
+              name: segments.find((s) => s.id === item.id)?.subtitle || `Narration ${item.id}`,
+              kind: probe.kind,
+              sourcePath: item.filePath,
+              url: '',
+              poster: null,
+              duration: probe.duration,
+              width: probe.width,
+              height: probe.height,
+              hasAudio: probe.hasAudio || probe.kind === 'audio',
+            };
+            store.addMediaAsset(asset, 'mcp');
+            const placed = store.addMediaClip(
+              { mediaId: asset.id, start: cursor, in: 0, out: item.duration },
+              'mcp',
+            );
+            placedClips.push({
+              id: placed.clip.id,
+              mediaId: asset.id,
+              trackId: placed.trackId,
+              start: placed.clip.start,
+              duration: durOf(placed.clip),
+            });
+            cursor += item.duration;
+          }
+          totalDuration = Math.round(cursor * 1000) / 1000;
+        } else {
+          totalDuration = Math.round(results.reduce((acc, r) => acc + r.duration, 0) * 1000) / 1000;
+        }
+
+        return okJson({
+          engine: detection.engine,
+          results,
+          clips: placedClips,
+          totalDuration,
+          timelineDuration: store.getTotalDuration(),
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'audio_levels',
+    {
+      title: 'Mesurer les niveaux audio (LUFS)',
+      description:
+        'Mesure RMS, pic et loudness d’un clip audio/bibliothèque ou du mix complet (export audio temporaire). Lecture seule : aucun fichier modifié.',
+      inputSchema: z.object({
+        clipId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('ID du clip à mesurer (défaut : mix complet de la timeline)'),
+        targetLufs: z.number().max(-1).optional().describe('Cible LUFS : renvoie l’écart à appliquer, sans modifier le fichier'),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ clipId, targetLufs }) => {
+      let tmpMixPath: string | null = null;
+      try {
+        let measuredPath: string;
+        let source: string;
+
+        if (clipId) {
+          const found = findClipById(store.getProject(), clipId);
+          const sourcePath = found.clip.sourcePath;
+          if (!sourcePath) throw new Error(`Le clip ${clipId} ne possède pas de média source (clip texte ?).`);
+          measuredPath = sourcePath;
+          source = `clip:${clipId}`;
+        } else {
+          const libPath = path.join(workspaceDir, 'cache');
+          tmpMixPath = path.join(libPath, `levels-mix-${uid()}.m4a`);
+          await fs.mkdir(libPath, { recursive: true });
+          await exportProject({
+            project: store.getProject(),
+            outputPath: tmpMixPath,
+            audioOnly: true,
+          });
+          measuredPath = tmpMixPath;
+          source = 'mix';
+        }
+
+        const levels = await measureLevels(measuredPath);
+        let gainToTargetDb: number | null = null;
+        if (targetLufs !== undefined) {
+          gainToTargetDb = Math.round((targetLufs - levels.lufsApprox) * 100) / 100;
+        }
+
+        return okJson({
+          source,
+          filePath: clipId ? measuredPath : null,
+          levels,
+          targetLufs: targetLufs ?? null,
+          gainToTargetDb,
+        });
+      } catch (err) {
+        return errResult(err);
+      } finally {
+        if (tmpMixPath) await fs.rm(tmpMixPath, { force: true }).catch(() => {});
+      }
+    },
+  );
+
   // ===================================================================
   // Outils : Vision IA, Export FFmpeg & Persistance
   // ===================================================================
@@ -1133,17 +1497,52 @@ function createMcpServer(): McpServer {
     'export_video',
     {
       title: 'Exporter la vidéo (FFmpeg)',
-      description: 'Compile et exporte la timeline complète en MP4 (H.264/AAC) ou WebM dans le dossier exports du workspace.',
+      description:
+        'Compile et exporte la timeline complète en MP4 (H.264/AAC) ou WebM dans le dossier exports du workspace. ' +
+        'Supporte les profils plateforme (tiktok, reels, shorts, youtube, master), une résolution custom, un export audio seul et un trim de plage.',
       inputSchema: z.object({
-        fileName: z.string().default('export.mp4').describe('Nom du fichier de sortie dans workspace/exports'),
+        fileName: z.string().optional().describe('Nom du fichier de sortie dans workspace/exports (extension auto selon profile/audioOnly)'),
         format: z.enum(['mp4', 'webm']).default('mp4'),
-        fps: z.number().int().min(15).max(60).default(30),
+        fps: z.number().int().min(15).max(60).optional().describe('Images par seconde (défaut : 30 ou celui du profil)'),
+        profile: z.enum(EXPORT_PROFILE_NAMES).optional().describe('Profil d’export plateforme (résolution, débits, codecs)'),
+        width: z.number().int().min(MIN_EXPORT_DIMENSION).max(MAX_EXPORT_DIMENSION).optional().describe('Largeur de sortie (pixels, paire)'),
+        height: z.number().int().min(MIN_EXPORT_DIMENSION).max(MAX_EXPORT_DIMENSION).optional().describe('Hauteur de sortie (pixels, paire)'),
+        audioOnly: z.boolean().default(false).describe('Rend un fichier audio seul (m4a/mp3), aucune piste vidéo'),
+        rangeStart: z.number().min(0).optional().describe('Début du trim (s, base timeline)'),
+        rangeEnd: z.number().min(0).optional().describe('Fin du trim (s, base timeline)'),
       }),
     },
-    async ({ fileName, format, fps }, ctx) => {
+    async ({ fileName, format, fps, profile, width, height, audioOnly, rangeStart, rangeEnd }, ctx) => {
       try {
-        const ext = format === 'webm' ? '.webm' : '.mp4';
-        const outputPath = resolveSandboxFile('exports', fileName, ext);
+        if ((rangeStart === undefined) !== (rangeEnd === undefined)) {
+          throw new Error('rangeStart et rangeEnd doivent être fournis ensemble.');
+        }
+        if (rangeStart !== undefined && rangeEnd !== undefined && rangeEnd <= rangeStart) {
+          throw new Error(`Plage d’export invalide : rangeEnd (${rangeEnd}) doit être > rangeStart (${rangeStart}).`);
+        }
+
+        const resolvedProfile = profile ? resolveExportProfile(profile, { width, height }) : null;
+        const ext = audioOnly
+          ? resolvedProfile?.container === 'mp3'
+            ? '.mp3'
+            : '.m4a'
+          : format === 'webm' && !resolvedProfile
+            ? '.webm'
+            : '.mp4';
+
+        const rawName = fileName ?? `export${ext}`;
+        const baseName = path.basename(rawName, path.extname(rawName)) || 'export';
+        const outputPath = resolveSandboxFile('exports', `${baseName}${ext}`, ext);
+
+        if (resolvedProfile) {
+          const container = assertProfileContainer(resolvedProfile, outputPath);
+          if (!container) {
+            throw new Error(
+              `Extension incompatible avec le profil ${resolvedProfile.name} (conteneur attendu : ${resolvedProfile.container}).`,
+            );
+          }
+        }
+
         const progressToken = (ctx.mcpReq as { _meta?: { progressToken?: string | number } })._meta?.progressToken;
 
         bridge?.broadcast({ type: 'export_progress', progress: 0, status: 'running' });
@@ -1153,6 +1552,11 @@ function createMcpServer(): McpServer {
           project: store.getProject(),
           outputPath,
           fps,
+          width,
+          height,
+          audioOnly,
+          range: rangeStart !== undefined && rangeEnd !== undefined ? { start: rangeStart, end: rangeEnd } : undefined,
+          profile,
           signal: ctx.mcpReq.signal,
           onProgress: (progress) => {
             bridge?.broadcast({ type: 'export_progress', progress, status: 'running' });
@@ -1180,6 +1584,16 @@ function createMcpServer(): McpServer {
         return okJson({
           ...result,
           downloadUrl,
+          profile: resolvedProfile
+            ? {
+                name: resolvedProfile.name,
+                width: resolvedProfile.appliedOverrides.width,
+                height: resolvedProfile.appliedOverrides.height,
+                fps: resolvedProfile.appliedOverrides.fps,
+                customized: resolvedProfile.customized,
+              }
+            : null,
+          audioOnly,
         });
       } catch (err) {
         bridge?.broadcast({ type: 'export_progress', progress: 0, status: 'error' });
@@ -1213,11 +1627,174 @@ function createMcpServer(): McpServer {
     },
   );
 
+  // ===================================================================
+  // Outils : Karaoké (préparation IA + suivi d'enregistrement humain)
+  // ===================================================================
+
+  server.registerTool(
+    'karaoke_prepare',
+    {
+      title: 'Préparer un script karaoké',
+      description:
+        'Construit un script de segments {start,end,text} à enregistrer (source "reference" = voix off découpée par silence, ou "text" = texte réparti proportionnellement sur une durée). Ajoute des clips texte placeholder comme guide visuel et met le script en cache.',
+      inputSchema: z.object({
+        source: z.discriminatedUnion('kind', [
+          z.object({
+            kind: z.literal('reference'),
+            clipId: z.string().min(1),
+            text: z.string().min(1).optional(),
+          }),
+          z.object({
+            kind: z.literal('text'),
+            text: z.string().min(1),
+            targetDurationSec: z.number().positive(),
+          }),
+        ]),
+        subtitleTrackId: z.string().min(1).optional(),
+      }),
+    },
+    async ({ source, subtitleTrackId }) => {
+      try {
+        let text = 'text' in source && source.kind === 'reference' ? source.text : undefined;
+
+        // Source de référence : résolution du fichier et récupération du texte
+        // synchronisé (sous-titres) si l'appelant n'en fournit pas.
+        let clipPath: string | null = null;
+        if (source.kind === 'reference') {
+          const project = store.getProject();
+          clipPath = resolveKaraokeClipPath(project, source.clipId);
+          if (!text) {
+            const referenceClip = project.tracks
+              .flatMap((t) => t.clips)
+              .find((c) => c.id === source.clipId);
+            const start = referenceClip?.start ?? 0;
+            const end = referenceClip ? start + durOf(referenceClip) : 0;
+            text = textOverlapping(project, start, end) || undefined;
+          }
+        }
+
+        // Piste texte cible du guide visuel (créée si absente).
+        let trackId = subtitleTrackId;
+        if (trackId) {
+          const target = store.getProject().tracks.find((t) => t.id === trackId);
+          if (!target) throw new Error(`Piste texte introuvable : ${trackId}`);
+          if (target.type !== 'text') {
+            throw new Error(`La piste "${target.name}" n’est pas de type texte.`);
+          }
+          if (target.locked) throw new Error(`La piste "${target.name}" est verrouillée.`);
+          // Re-préparation sur la même piste : on purge les placeholders précédents
+          // (uniquement les clips marqués karaoké, jamais les sous-titres utilisateur).
+          for (const clip of [...target.clips]) {
+            if (clip.kind === 'text' && clip.name === KARAOKE_GUIDE_CLIP_NAME) {
+              store.deleteClip(clip.id, 'mcp');
+            }
+          }
+        } else {
+          trackId = store.addTrack('text', 'Karaoké').id;
+        }
+
+        const karaokeSource: KaraokeSource =
+          source.kind === 'reference'
+            ? { kind: 'reference', clipId: clipPath ?? source.clipId, text }
+            : { kind: 'text', text: source.text, targetDurationSec: source.targetDurationSec };
+
+        const script = await buildKaraokeScript({
+          source: karaokeSource,
+          text,
+        });
+        script.subtitleTrackId = trackId;
+
+        // Placeholders purs (non persistés) : ids stables côté script.
+        const guideClips = script.segments.map((seg) => ({
+          segmentId: seg.id,
+          start: seg.start,
+          duration: seg.duration,
+          text: seg.text,
+          trackId,
+        }));
+
+        // Un placeholder texte persistant par segment (guide visuel timeline).
+        const createdClipIds: string[] = [];
+        for (const seg of script.segments) {
+          try {
+            const { clip } = store.addTextClip(
+              {
+                content: seg.text,
+                start: seg.start,
+                duration: seg.duration,
+                trackId,
+                size: 44,
+              },
+              'mcp',
+            );
+            store.patchClip(clip.id, { name: KARAOKE_GUIDE_CLIP_NAME }, 'mcp');
+            createdClipIds.push(clip.id);
+          } catch {
+            // Conflit d'emplacement : le guide pourra être posé manuellement.
+          }
+        }
+
+        KARAOKE_SCRIPTS.set(script.id, script);
+        if (bridge) {
+          bridge.broadcast({ type: 'karaoke_ready', scriptId: script.id, summary: karaokeSummary(script) });
+        }
+
+        return okJson({
+          scriptId: script.id,
+          totalDurationSec: script.totalDurationSec,
+          segmentCount: script.segments.length,
+          subtitleTrackId: trackId,
+          script,
+          guideClips,
+          createdClipIds,
+          summary: karaokeSummary(script),
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'karaoke_status',
+    {
+      title: 'État d’avancement karaoké',
+      description:
+        'Renvoie la synthèse d’un script karaoké préparé : segments total/enregistrés/restants, dérive cumulée (ms) et progression (%).',
+      inputSchema: z.object({
+        scriptId: z.string().min(1),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ scriptId }) => {
+      try {
+        const script = KARAOKE_SCRIPTS.get(scriptId);
+        if (!script) throw new Error(`Script karaoké introuvable : ${scriptId} (appelez karaoke_prepare d'abord).`);
+        return okJson({
+          scriptId,
+          ...karaokeSummary(script),
+          segments: script.segments.map((s) => ({
+            id: s.id,
+            order: s.order,
+            start: s.start,
+            end: s.end,
+            status: s.status,
+            driftSec: s.driftSec ?? 0,
+            driftFlagged: s.driftFlagged ?? false,
+            clipId: s.clipId ?? null,
+          })),
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
   return server;
 }
 
 async function main() {
-  bridge = await startBridgeServer({ store, workspaceDir });
+  bridge = await startBridgeServer({ store, workspaceDir, karaokeScripts: KARAOKE_SCRIPTS });
   serveStdio(() => createMcpServer(), {
     onerror: (err) => console.error('[CutDock MCP]', err),
   });

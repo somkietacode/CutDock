@@ -5,9 +5,14 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
@@ -15,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20, 22]
+        node-version: ['20', '22']
 
     steps:
       - name: Checkout repository
@@ -25,6 +30,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node-version }}
+          cache: npm
 
       - name: Install dependencies
         run: |
@@ -42,7 +48,9 @@ jobs:
       - name: Verify FFmpeg
         run: ffmpeg -version && ffprobe -version
 
-      - name: TypeScript typecheck
+      # Le projet n'a pas encore de linter dédié (ESLint) :
+      # le typecheck strict tsc fait office de porte qualité.
+      - name: TypeScript typecheck (lint)
         run: npm run typecheck
 
       - name: Build project
@@ -50,3 +58,7 @@ jobs:
 
       - name: Run unit and FFmpeg integration tests
         run: npx tsx --test tests/*.test.ts
+
+      # Garde-fou packaging : le `bin` déclaré doit exister après build.
+      - name: Verify package bin output
+        run: test -f dist/mcp/server.js
