@@ -4,15 +4,28 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
+import {
+  detectSilences,
+  generateVoiceoverAsset,
+  getAudioAiCapabilities,
+  transcribeMedia,
+} from '../audio/intelligence.js';
 import { BridgeHandle, startBridgeServer } from '../bridge/server.js';
 import { capturePosterDataUrl, checkFfmpeg, exportProject, probeMedia, renderPreviewFrame } from '../engine/ffmpeg.js';
 import {
+  Clip,
+  DEFAULT_FILTERS,
+  DEFAULT_FX,
+  DEFAULT_TEXT,
   FILTER_PRESETS,
   MediaAsset,
   RatioSchema,
   TextPosSchema,
   TrackTypeSchema,
   VOICE_PRESETS,
+  clamp,
+  durOf,
+  resolvePlacement,
   uid,
 } from '../schema/timeline.js';
 import { ProjectStore } from '../state/store.js';
@@ -529,7 +542,9 @@ function createMcpServer(): McpServer {
       try {
         if (preset) store.applyFilterPreset(clipId, preset, 'mcp');
         const hasSliders = Object.values(sliders).some((v) => v !== undefined);
-        const clip = hasSliders ? store.patchClipFilters(clipId, sliders, 'mcp') : store.getProject().tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+        const clip = hasSliders
+          ? store.patchClipFilters(clipId, sliders, 'mcp')
+          : store.getProject().tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
         return okJson({ clip });
       } catch (err) {
         return errResult(err);
@@ -557,7 +572,9 @@ function createMcpServer(): McpServer {
       try {
         if (preset) store.applyVoicePreset(clipId, preset, 'mcp');
         const hasFx = Object.values(fx).some((v) => v !== undefined);
-        const clip = hasFx ? store.patchClipFx(clipId, fx, 'mcp') : store.getProject().tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+        const clip = hasFx
+          ? store.patchClipFx(clipId, fx, 'mcp')
+          : store.getProject().tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
         return okJson({ clip });
       } catch (err) {
         return errResult(err);
@@ -583,6 +600,339 @@ function createMcpServer(): McpServer {
       try {
         const clip = store.patchClipText(clipId, patch, 'mcp');
         return okJson({ clip });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  // ===================================================================
+  // Outils Phase 3 : Intelligence Audio, Voix off & Sous-titres
+  // ===================================================================
+
+  server.registerTool(
+    'get_audio_ai_capabilities',
+    {
+      title: 'Vérifier les moteurs voix & transcription',
+      description: 'Indique si la détection de silences FFmpeg, la génération de voix off (TTS) et la transcription Whisper (STT) sont disponibles.',
+      inputSchema: z.object({}),
+      annotations: { readOnlyHint: true },
+    },
+    async () => okJson(await getAudioAiCapabilities()),
+  );
+
+  server.registerTool(
+    'detect_silences',
+    {
+      title: 'Détecter les silences d’un clip ou média',
+      description: 'Analyse la piste audio via FFmpeg silencedetect et retourne les intervalles de silence et les segments parlés.',
+      inputSchema: z.object({
+        clipId: z.string().optional().describe('ID d’un clip sur la timeline (recommandé)'),
+        mediaId: z.string().optional().describe('ID d’un média de la bibliothèque (si clipId absent)'),
+        noiseDb: z.number().min(-70).max(-10).default(-35).describe('Seuil de silence en dB (ex: -35)'),
+        minSilenceSec: z.number().min(0.1).max(10).default(0.45).describe('Durée minimale d’un silence (s)'),
+        minSpeechSec: z.number().min(0.1).max(10).default(0.25).describe('Durée minimale d’un segment parlé conservé (s)'),
+        paddingSec: z.number().min(0).max(0.5).default(0.08).describe('Marge ajoutée avant/après chaque prise de parole (s)'),
+      }),
+      annotations: { readOnlyHint: true },
+    },
+    async ({ clipId, mediaId, noiseDb, minSilenceSec, minSpeechSec, paddingSec }) => {
+      try {
+        const project = store.getProject();
+        let filePath: string | null = null;
+        let rangeIn = 0;
+        let rangeOut: number | null = null;
+
+        if (clipId) {
+          const clip = project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+          if (!clip) throw new Error(`Clip introuvable : ${clipId}`);
+          if (!clip.sourcePath) throw new Error('Ce clip n’a pas de fichier média associé.');
+          filePath = clip.sourcePath;
+          rangeIn = clip.in;
+          rangeOut = clip.out;
+        } else if (mediaId) {
+          const asset = project.library.find((m) => m.id === mediaId);
+          if (!asset) throw new Error(`Média introuvable : ${mediaId}`);
+          filePath = asset.sourcePath;
+          rangeOut = asset.duration;
+        } else {
+          throw new Error('Précisez clipId ou mediaId.');
+        }
+
+        const analysis = await detectSilences({ filePath, noiseDb, minSilenceSec, minSpeechSec, paddingSec });
+        const maxOut = rangeOut ?? analysis.duration;
+
+        const speechSegments = analysis.speechSegments
+          .map((s) => ({
+            start: Math.max(rangeIn, s.start),
+            end: Math.min(maxOut, s.end),
+          }))
+          .filter((s) => s.end - s.start >= 0.15)
+          .map((s) => ({
+            start: Math.round(s.start * 1000) / 1000,
+            end: Math.round(s.end * 1000) / 1000,
+            duration: Math.round((s.end - s.start) * 1000) / 1000,
+          }));
+
+        return okJson({
+          sourceDuration: analysis.duration,
+          analyzedRange: { in: rangeIn, out: maxOut },
+          silences: analysis.silences,
+          speechSegments,
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'auto_cut_silences',
+    {
+      title: 'Couper automatiquement les silences (Jump-cut)',
+      description: 'Supprime les blancs d’un clip vidéo ou audio et recolle automatiquement les segments parlés en une seule opération annulable.',
+      inputSchema: z.object({
+        clipId: z.string().min(1),
+        noiseDb: z.number().min(-70).max(-10).default(-35),
+        minSilenceSec: z.number().min(0.15).max(10).default(0.45),
+        minSpeechSec: z.number().min(0.1).max(10).default(0.25),
+        paddingSec: z.number().min(0).max(0.4).default(0.08),
+      }),
+    },
+    async ({ clipId, noiseDb, minSilenceSec, minSpeechSec, paddingSec }) => {
+      try {
+        const draft = store.getProject();
+        let targetTrack = null as (typeof draft.tracks)[number] | null;
+        let clipIndex = -1;
+        let srcClip = null as Clip | null;
+
+        for (const tr of draft.tracks) {
+          const idx = tr.clips.findIndex((c) => c.id === clipId);
+          if (idx >= 0) {
+            targetTrack = tr;
+            clipIndex = idx;
+            srcClip = tr.clips[idx];
+            break;
+          }
+        }
+
+        if (!targetTrack || !srcClip) throw new Error(`Clip introuvable : ${clipId}`);
+        if (targetTrack.locked) throw new Error(`La piste "${targetTrack.name}" est verrouillée.`);
+        if (!srcClip.sourcePath) throw new Error('Ce clip ne possède pas de média source.');
+
+        const analysis = await detectSilences({
+          filePath: srcClip.sourcePath,
+          noiseDb,
+          minSilenceSec,
+          minSpeechSec,
+          paddingSec,
+        });
+
+        const segments = analysis.speechSegments
+          .map((s) => ({
+            in: clamp(s.start, srcClip!.in, srcClip!.out),
+            out: clamp(s.end, srcClip!.in, srcClip!.out),
+          }))
+          .filter((s) => s.out - s.in >= 0.15);
+
+        if (!segments.length) {
+          throw new Error('Aucun segment parlé détecté au-dessus du seuil. Essayez de baisser noiseDb (ex: -45).');
+        }
+
+        if (segments.length === 1 && segments[0].out - segments[0].in >= durOf(srcClip) - 0.1) {
+          return okJson({ cutApplied: false, reason: 'Aucun silence significatif détecté dans ce clip.', keptSegments: 1 });
+        }
+
+        let cursor = srcClip.start;
+        const replacement: Clip[] = segments.map((seg, idx) => {
+          const segDur = seg.out - seg.in;
+          const nextClip: Clip = {
+            ...structuredClone(srcClip!),
+            id: idx === 0 ? srcClip!.id : uid(),
+            start: Math.round(cursor * 1000) / 1000,
+            in: seg.in,
+            out: seg.out,
+            fadeIn: idx === 0 ? srcClip!.fadeIn : 0,
+            fadeOut: idx === segments.length - 1 ? srcClip!.fadeOut : 0,
+          };
+          cursor += segDur;
+          return nextClip;
+        });
+
+        targetTrack.clips.splice(clipIndex, 1, ...replacement);
+        store.replaceFromClient(draft, 'mcp');
+
+        return okJson({
+          cutApplied: true,
+          originalDuration: Math.round(durOf(srcClip) * 1000) / 1000,
+          newDuration: Math.round((cursor - srcClip.start) * 1000) / 1000,
+          removedSilences: analysis.silences.length,
+          createdClips: replacement.map((c) => ({ id: c.id, start: c.start, in: c.in, out: c.out })),
+          totalDuration: store.getTotalDuration(),
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'generate_voiceover',
+    {
+      title: 'Générer une voix off locale (TTS)',
+      description: 'Synthétise une voix off (Kokoro-FastAPI/Speaches ou Piper CLI), mesure sa durée exacte, la place sur une piste audio et ajoute optionnellement un sous-titre synchrone.',
+      inputSchema: z.object({
+        text: z.string().min(1).describe('Texte à prononcer'),
+        voice: z.string().default('ff_siwis').describe('Identifiant de voix (ex: ff_siwis pour français Kokoro)'),
+        speed: z.number().min(0.5).max(2).default(1),
+        start: z.number().min(0).optional().describe('Instant de départ sur la timeline (s)'),
+        trackId: z.string().optional(),
+        voicePreset: z.string().optional().describe(`Preset vocal optionnel (${Object.keys(VOICE_PRESETS).join(', ')})`),
+        addSubtitle: z.boolean().default(false).describe('Créer automatiquement un clip texte calé sur la durée de la voix'),
+      }),
+    },
+    async ({ text, voice, speed, start, trackId, voicePreset, addSubtitle }) => {
+      try {
+        const { asset, engine } = await generateVoiceoverAsset({
+          text,
+          workspaceDir,
+          voice,
+          speed,
+        });
+        store.addMediaAsset(asset, 'mcp');
+        const placed = store.addMediaClip({ mediaId: asset.id, start, trackId }, 'mcp');
+
+        let finalClip = placed.clip;
+        if (voicePreset) {
+          finalClip = store.applyVoicePreset(placed.clip.id, voicePreset, 'mcp');
+        }
+
+        let subtitle: { clipId: string; trackId: string } | null = null;
+        if (addSubtitle) {
+          const sub = store.addTextClip(
+            { content: text, start: finalClip.start, duration: asset.duration, pos: 'bottom', bg: '#000000cc' },
+            'mcp',
+          );
+          subtitle = { clipId: sub.clip.id, trackId: sub.trackId };
+        }
+
+        return okJson({
+          engine,
+          asset,
+          clip: finalClip,
+          trackId: placed.trackId,
+          subtitle,
+          totalDuration: store.getTotalDuration(),
+        });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  );
+
+  server.registerTool(
+    'auto_subtitle',
+    {
+      title: 'Générer les sous-titres (Whisper STT)',
+      description: 'Transcrit un clip audio ou vidéo avec Whisper local et pose automatiquement les sous-titres synchronisés sur une piste texte.',
+      inputSchema: z.object({
+        clipId: z.string().min(1).describe('ID du clip source sur la timeline'),
+        language: z.string().default('fr').describe('Code langue ISO (fr, en, es...)'),
+        trackId: z.string().optional().describe('ID de la piste texte cible'),
+        size: z.number().min(12).max(160).default(46),
+        color: z.string().default('#ffffff'),
+        pos: TextPosSchema.default('bottom'),
+        bg: z.string().default('#000000cc'),
+      }),
+    },
+    async ({ clipId, language, trackId, size, color, pos, bg }) => {
+      try {
+        const draft = store.getProject();
+        const srcClip = draft.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+        if (!srcClip) throw new Error(`Clip introuvable : ${clipId}`);
+        if (!srcClip.sourcePath) throw new Error('Ce clip ne possède pas de média source.');
+
+        const transcript = await transcribeMedia({ filePath: srcClip.sourcePath, language });
+
+        let textTrack = trackId
+          ? draft.tracks.find((t) => t.id === trackId)
+          : draft.tracks.find((t) => t.type === 'text' && !t.locked);
+
+        if (trackId && !textTrack) throw new Error(`Piste texte introuvable : ${trackId}`);
+        if (textTrack && textTrack.locked) throw new Error(`La piste "${textTrack.name}" est verrouillée.`);
+        if (textTrack && textTrack.type !== 'text') throw new Error(`La piste "${textTrack.name}" n’est pas de type texte.`);
+
+        if (!textTrack) {
+          textTrack = {
+            id: uid(),
+            type: 'text',
+            name: `T${draft.tracks.filter((t) => t.type === 'text').length + 1}`,
+            muted: false,
+            hidden: false,
+            locked: false,
+            volume: 1,
+            clips: [],
+          };
+          draft.tracks.unshift(textTrack);
+        }
+
+        const created: Clip[] = [];
+        for (const seg of transcript.segments) {
+          const clippedStart = Math.max(srcClip.in, seg.start);
+          const clippedEnd = Math.min(srcClip.out, seg.end);
+          if (clippedEnd - clippedStart < 0.15) continue;
+
+          const tlStart = srcClip.start + (clippedStart - srcClip.in);
+          const dur = Math.max(0.2, clippedEnd - clippedStart);
+          const placedStart = resolvePlacement(textTrack.clips, null, tlStart, dur);
+          if (placedStart === null) continue;
+
+          const subClip: Clip = {
+            id: uid(),
+            kind: 'text',
+            mediaId: null,
+            name: 'Sous-titre',
+            sourcePath: null,
+            url: null,
+            poster: null,
+            srcDuration: 3600,
+            start: Math.round(placedStart * 1000) / 1000,
+            in: 0,
+            out: Math.round(dur * 1000) / 1000,
+            volume: 1,
+            fadeIn: 0,
+            fadeOut: 0,
+            opacity: 1,
+            scale: 1,
+            x: 0,
+            y: 0,
+            muted: false,
+            filters: { ...DEFAULT_FILTERS },
+            fx: { ...DEFAULT_FX },
+            text: {
+              ...DEFAULT_TEXT,
+              content: seg.text,
+              size,
+              color,
+              pos,
+              bg,
+            },
+          };
+          textTrack.clips.push(subClip);
+          created.push(subClip);
+        }
+
+        if (created.length > 0) {
+          store.replaceFromClient(draft, 'mcp');
+        }
+
+        return okJson({
+          engine: transcript.engine,
+          fullText: transcript.fullText,
+          createdCount: created.length,
+          trackId: textTrack.id,
+          subtitles: created.map((c) => ({ id: c.id, start: c.start, duration: durOf(c), text: c.text.content })),
+        });
       } catch (err) {
         return errResult(err);
       }
