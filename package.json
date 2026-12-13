@@ -1,6 +1,8 @@
 {
   "name": "cutdock",
   "version": "0.1.0",
+  "mcpName": "io.github.somkietacode/cutdock",
+  "files": ["dist", "public", "README.md", "LICENSE"],
   "description": "Open-source hybrid Human + AI multi-track video studio powered by MCP and FFmpeg.",
   "license": "MIT",
   "type": "module",
@@ -15,7 +17,8 @@
     "dev:ui": "tsx src/bridge/server.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/mcp/server.js",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run build"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "^2.0.0",
