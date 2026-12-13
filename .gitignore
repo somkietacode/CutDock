@@ -1,0 +1,36 @@
+# Dépendances & build TypeScript
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Variables d'environnement & logs
+.env
+.env.*
+!.env.example
+*.log
+npm-debug.log*
+
+# Données locales de montage & caches médias (ne jamais commit de rushs lourds)
+workspace/
+exports/
+tmp/
+.cutdock/
+*.cutdock.json
+CREDITS.txt
+
+# Médias binaires de test
+*.mp4
+*.webm
+*.mov
+*.mkv
+*.avi
+*.mp3
+*.wav
+*.m4a
+
+# Système & éditeurs
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
