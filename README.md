@@ -16,7 +16,7 @@
 ## Installation rapide
 
 ```bash
-git clone <url-de-ton-repo>
+git clone https://github.com/somkietacode/CutDock.git
 cd cutdock
 npm install
 npm run build
