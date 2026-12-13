@@ -1,0 +1,31 @@
+{
+  "name": "cutdock",
+  "version": "0.1.0",
+  "description": "Open-source hybrid Human + AI multi-track video studio powered by MCP and FFmpeg.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "cutdock": "./dist/mcp/server.js"
+  },
+  "scripts": {
+    "dev": "tsx src/mcp/server.ts",
+    "dev:ui": "tsx src/bridge/server.ts",
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/mcp/server.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.0.0",
+    "ws": "^8.18.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/ws": "^8.5.12",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  }
+}
