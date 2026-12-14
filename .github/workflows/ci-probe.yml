@@ -15,4 +15,12 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core
       - run: npm ci
       - name: Probe
-        run: npx tsx tools/ci-probe.ts 2>&1 | grep -E '^\[PROBE\]'
+        run: npx tsx tools/ci-probe.ts > probe.out 2>&1; cat probe.out
+      - name: Publish summary
+        if: always()
+        run: |
+          {
+            echo '```'
+            cat probe.out || echo 'no output'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
