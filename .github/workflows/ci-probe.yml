@@ -14,35 +14,33 @@ jobs:
           node-version: '22'
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core
       - run: npm ci
-      - name: Probe (authenticite du module + override)
+      - name: Probe
         run: |
-          cat > /tmp/probe.mts <<'EOF'
+          cat > probe.mts <<'EOF'
           import fs from 'node:fs';
           import os from 'node:os';
           import path from 'node:path';
-          import crypto from 'node:crypto';
           const log = (...a) => console.log('[PROBE]', ...a);
-          const file = path.resolve('src/engine/ffmpeg.ts');
-          const src = fs.readFileSync(file, 'utf8');
-          log('SRC_SHA', crypto.createHash('sha1').update(src).digest('hex').slice(0, 12));
-          log('SRC_A_OVERRIDE_EN_TETE', src.indexOf('const override = process.env.CUTDOCK_FONT_FILE') < src.indexOf('if (family) {'));
-          log('SRC_COMMIT', process.env.GITHUB_SHA);
           const sp = await import(path.resolve('src/schema/timeline.ts'));
           const ff = await import(path.resolve('src/engine/ffmpeg.ts'));
+          const fonts = await import(path.resolve('src/graphics/fonts.ts'));
           const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'p-'));
           const custom = path.join(tmp, 'custom-font.ttf');
           fs.writeFileSync(custom, Buffer.alloc(4096, 1));
+          process.env.CUTDOCK_FONT_FILE = custom;
+          log('OVERRIDE_ENV', process.env.CUTDOCK_FONT_FILE);
+          log('OVERRIDE_IS_FILE', fs.statSync(custom).isFile(), fs.statSync(custom).size);
           const base = { mediaId:null,name:'T',sourcePath:null,url:null,poster:null,srcDuration:3600,start:0,in:0,out:2,volume:1,fadeIn:0,fadeOut:0,opacity:1,scale:1,x:0,y:0,muted:false,enable_audio:true,filters:{...sp.DEFAULT_FILTERS},fx:{...sp.DEFAULT_FX},motion:{...sp.DEFAULT_MOTION} };
           const clip = { ...base, id:'t', kind:'text', text:{...sp.DEFAULT_TEXT, content:'X'} };
+          const direct = ff.buildDrawtextFilter(clip, 640, 360);
+          log('DIRECT_NODE', direct ? direct.slice(direct.indexOf('fontfile='), direct.indexOf('fontfile=') + 80) : 'NULL');
+          log('EXPECTED', custom);
+          log('FAMILY', JSON.stringify(clip.text.fontFamily), 'WEIGHT', clip.text.fontWeight);
+          log('RESOLVE_FONT_FAMILY', fonts.resolveFont({ family: clip.text.fontFamily }));
           const project = { version:1, name:'p', ratio:'16:9', library:[], tracks:[{ id:'t1', type:'text', name:'T1', muted:false, hidden:false, locked:false, volume:1, clips:[clip] }] };
-          process.env.CUTDOCK_FONT_FILE = custom;
           const g = ff.compileFfmpegArgs(project, { width:640, height:360, fps:25, includeAudio:false }).filterComplex;
-          const i = g.indexOf('fontfile=');
-          log('EMIS', i >= 0 ? g.slice(i, i + 100) : 'AUCUN');
-          log('ATTENDU', custom);
-          log('VERDICT', i >= 0 && g.slice(i).includes('custom-font') ? 'OK' : 'ECHEC');
+          log('GRAPH_NODE', g.slice(g.indexOf('fontfile='), g.indexOf('fontfile=') + 80));
           EOF
-          cp /tmp/probe.mts ./probe.mts
           npx tsx ./probe.mts > probe.out 2>&1 || true
           while IFS= read -r line; do case "$line" in '[PROBE]'*) echo "::error title=probe::$line";; esac; done < probe.out
           cat probe.out
