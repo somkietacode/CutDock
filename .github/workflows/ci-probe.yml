@@ -1,0 +1,50 @@
+name: CI Probe
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core
+      - run: npm ci
+      - name: Probe (authenticite du module + override)
+        run: |
+          cat > /tmp/probe.mts <<'EOF'
+          import fs from 'node:fs';
+          import os from 'node:os';
+          import path from 'node:path';
+          import crypto from 'node:crypto';
+          const log = (...a) => console.log('[PROBE]', ...a);
+          const file = path.resolve('src/engine/ffmpeg.ts');
+          const src = fs.readFileSync(file, 'utf8');
+          log('SRC_SHA', crypto.createHash('sha1').update(src).digest('hex').slice(0, 12));
+          log('SRC_A_OVERRIDE_EN_TETE', src.indexOf('const override = process.env.CUTDOCK_FONT_FILE') < src.indexOf('if (family) {'));
+          log('SRC_COMMIT', process.env.GITHUB_SHA);
+          const sp = await import(path.resolve('src/schema/timeline.ts'));
+          const ff = await import(path.resolve('src/engine/ffmpeg.ts'));
+          const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'p-'));
+          const custom = path.join(tmp, 'custom-font.ttf');
+          fs.writeFileSync(custom, Buffer.alloc(4096, 1));
+          const base = { mediaId:null,name:'T',sourcePath:null,url:null,poster:null,srcDuration:3600,start:0,in:0,out:2,volume:1,fadeIn:0,fadeOut:0,opacity:1,scale:1,x:0,y:0,muted:false,enable_audio:true,filters:{...sp.DEFAULT_FILTERS},fx:{...sp.DEFAULT_FX},motion:{...sp.DEFAULT_MOTION} };
+          const clip = { ...base, id:'t', kind:'text', text:{...sp.DEFAULT_TEXT, content:'X'} };
+          const project = { version:1, name:'p', ratio:'16:9', library:[], tracks:[{ id:'t1', type:'text', name:'T1', muted:false, hidden:false, locked:false, volume:1, clips:[clip] }] };
+          process.env.CUTDOCK_FONT_FILE = custom;
+          const g = ff.compileFfmpegArgs(project, { width:640, height:360, fps:25, includeAudio:false }).filterComplex;
+          const i = g.indexOf('fontfile=');
+          log('EMIS', i >= 0 ? g.slice(i, i + 100) : 'AUCUN');
+          log('ATTENDU', custom);
+          log('VERDICT', i >= 0 && g.slice(i).includes('custom-font') ? 'OK' : 'ECHEC');
+          EOF
+          cp /tmp/probe.mts ./probe.mts
+          npx tsx ./probe.mts > probe.out 2>&1 || true
+          while IFS= read -r line; do case "$line" in '[PROBE]'*) echo "::error title=probe::$line";; esac; done < probe.out
+          cat probe.out
+          rm -f probe.mts
+          exit 1
