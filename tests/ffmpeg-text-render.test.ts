@@ -19,6 +19,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { promisify } from 'node:util';
 import { checkFfmpeg, compileFfmpegArgs, renderPreviewFrame } from '../src/engine/ffmpeg.js';
+import { resetFontCache } from '../src/graphics/fonts.js';
 import { Clip, DEFAULT_FILTERS, DEFAULT_FX, Project, Track } from '../src/schema/timeline.js';
 
 const execFileAsync = promisify(execFile);
@@ -144,6 +145,9 @@ describe('compileFfmpegArgs — drawtext expose un fontfile absolu (BUG-03)', ()
     const prev = process.env.CUTDOCK_FONT_FILE;
     try {
       process.env.CUTDOCK_FONT_FILE = customFont;
+      // La CI exécute toutes les suites dans le MÊME processus : on repart d'un
+      // cache de polices neuf, puis on vérifie que l'override est bien lu.
+      resetFontCache();
       const graph = compileFfmpegArgs(textProject([textClip('t2', 'Custom Font')]), {
         width: 640,
         height: 360,
@@ -163,7 +167,11 @@ describe('compileFfmpegArgs — drawtext expose un fontfile absolu (BUG-03)', ()
       );
 
       // Contrat de robustesse : un override invalide est IGNORÉ au profit de la police système.
+      // Depuis la correction de priorité, `CUTDOCK_FONT_FILE` prime même sur un
+      // `fontFamily` résolvable : on vérifie donc ici le repli système, pas le
+      // repli « famille explicite » qui n'intervient plus qu'en l'absence d'override.
       process.env.CUTDOCK_FONT_FILE = path.join(tmpDir, 'absent-font.ttf');
+      resetFontCache();
       const fallbackGraph = compileFfmpegArgs(textProject([textClip('t2b', 'Fallback')]), {
         width: 640,
         height: 360,

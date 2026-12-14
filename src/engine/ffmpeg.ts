@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Clip, Project, RATIOS, Track, clamp, durOf, uid } from '../schema/timeline.js';
-import { resolveFont } from '../graphics/fonts.js';
+import { resetFontCache, resolveFont } from '../graphics/fonts.js';
 import { drawtextOptionsFor } from '../graphics/typography.js';
 import { MAX_EXPORT_DIMENSION, MIN_EXPORT_DIMENSION, resolveExportProfile } from './presets.js';
 import { motionFilterChain } from './motion.js';
@@ -303,6 +303,7 @@ const SYSTEM_FONT_CANDIDATES: readonly string[] =
         ];
 
 let cachedDefaultFontFile: string | undefined;
+let cachedFontsDirKey: string | undefined;
 
 /**
  * Police système réellement présente sur disque (mise en cache).
@@ -318,6 +319,16 @@ export function resolveDrawtextFontFile(): string | undefined {
   if (override) {
     const resolved = path.resolve(override);
     if (isExecutableFile(resolved)) return resolved;
+  }
+  // `CUTDOCK_FONTS_DIR` peut changer entre deux tâches (tests, serveur longue
+  // durée) : tout changement de cette variable invalide les caches de police
+  // (index des familles ET police par défaut), sinon un `fontfile` obsolète
+  // fuit d'un contexte à l'autre.
+  const fontsDir = process.env.CUTDOCK_FONTS_DIR?.trim() ?? '';
+  if (fontsDir !== cachedFontsDirKey) {
+    cachedFontsDirKey = fontsDir;
+    cachedDefaultFontFile = undefined;
+    resetFontCache();
   }
   if (cachedDefaultFontFile && isExecutableFile(cachedDefaultFontFile)) return cachedDefaultFontFile;
   cachedDefaultFontFile = SYSTEM_FONT_CANDIDATES.find(isExecutableFile);
@@ -349,6 +360,8 @@ function resolveTypographyFont(clip: Clip): string | undefined {
   const italic = clip.text.italic === true;
   const isFileFamily = /[\\/]/.test(family) || /\.(ttf|otf|ttc)$/i.test(family);
 
+  // Lu à CHAQUE appel (jamais capturé au chargement du module) : une suite de
+  // tests ou un serveur longue durée peut changer l'override entre deux rendus.
   const override = process.env.CUTDOCK_FONT_FILE?.trim();
   if (override) {
     const overrideFile = path.resolve(override);

@@ -468,6 +468,7 @@ async function analyzeFrame(
   const yMin = Math.max(0, yFrom);
   const yMax = Math.min(height, yTo);
   let captionPixels = 0;
+  let nearWhitePixels = 0;
   const colors = new Set<string>();
   for (let y = yMin; y < yMax; y += sampleEvery) {
     for (let x = 0; x < width; x += sampleEvery) {
@@ -475,15 +476,23 @@ async function analyzeFrame(
       const r = data[o];
       const g = data[o + 1];
       const b = data[o + 2];
-      // Texte blanc sur fond rouge : pixels proches du blanc (R,V,B élevés).
+      // Texte blanc sur fond rouge. Mesure locale (640x360, JPEG q4, police
+      // DejaVu en CI) : ~118 px proches du blanc ; en dessous, un glyphe
+      // antialiasé par une police fine peut être entièrement sous les seuils
+      // élevés. Le seuil « très clair » est donc doublé d'un seuil « clair »
+      // (nettement plus lumineux que le rouge de fond) qui reste impossible
+      // sans texte incrusté.
       if (r > 170 && g > 150 && b > 150) captionPixels += 1;
+      if (r > 200 && g > 110 && b > 110) nearWhitePixels += 1;
       if (colors.size < 512) colors.add(`${r >> 2},${g >> 2},${b >> 2}`);
     }
   }
   let sampledTotal = 0;
   for (let y = yMin; y < yMax; y += sampleEvery) sampledTotal += Math.ceil(width / sampleEvery);
   return {
-    hasReddishPixels: captionPixels > Math.max(10, sampledTotal * 0.001),
+    hasReddishPixels:
+      captionPixels > Math.max(10, sampledTotal * 0.001) ||
+      nearWhitePixels > Math.max(25, sampledTotal * 0.0025),
     uniform: colors.size <= 1,
     width,
     height,
