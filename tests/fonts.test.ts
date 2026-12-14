@@ -25,10 +25,15 @@ describe('fonts — résolution des familles', () => {
 
   it('associe graisse et italique aux bonnes variantes', () => {
     resetFontCache();
-    const regular = resolveFont({ family: 'Arial' });
-    const bold = resolveFont({ family: 'Arial', weight: 'bold' });
-    const italic = resolveFont({ family: 'Arial', italic: true });
-    assert.ok(regular && bold && italic);
+    // `Arial` n'existe pas partout (Linux CI) : on teste la variante réellement
+    // disponible, sinon la police de repli multi-plateforme (DejaVu Sans).
+    const family = process.platform === 'win32' ? 'Arial' : 'DejaVu Sans';
+    const regular = resolveFont({ family });
+    if (!regular) return; // système sans police exploitable : contrat couvert ailleurs.
+    const bold = resolveFont({ family, weight: 'bold' });
+    const italic = resolveFont({ family, italic: true });
+    assert.ok(bold, `variante bold introuvable pour ${family}`);
+    assert.ok(italic, `variante italic introuvable pour ${family}`);
     assert.notEqual(regular, bold);
     assert.notEqual(regular, italic);
     if (process.platform === 'win32') {
@@ -37,6 +42,19 @@ describe('fonts — résolution des familles', () => {
       assert.equal(path.basename(resolveFont({ family: 'Impact', weight: 'black' })!), 'impact.ttf');
       assert.equal(path.basename(resolveFont({ family: 'Georgia', weight: 'bold' })!), 'georgiab.ttf');
     }
+  });
+
+  it('résout la famille de repli Linux installée par la CI (DejaVu Sans)', () => {
+    resetFontCache();
+    // La CI installe `fonts-dejavu-core` sur Ubuntu : les noms de fichiers sont
+    // stables (`DejaVuSans.ttf`, `DejaVuSans-Bold.ttf`) quel que soit le dossier
+    // sous `/usr/share/fonts`.
+    if (process.platform !== 'linux') return;
+    const regular = resolveFont({ family: 'DejaVu Sans' });
+    const bold = resolveFont({ family: 'DejaVu Sans', weight: 'bold' });
+    assert.ok(regular, 'DejaVu Sans doit être résolue grâce à fonts-dejavu-core');
+    assert.equal(path.basename(regular!), 'DejaVuSans.ttf');
+    assert.ok(bold && path.basename(bold) === 'DejaVuSans-Bold.ttf', `variante bold attendue, reçu ${bold}`);
   });
 
   it('accepte un chemin direct et ignores les familles inconnues', () => {
