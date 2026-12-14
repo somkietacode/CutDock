@@ -118,13 +118,15 @@ Ajoutez l'entrée suivante dans `claude_desktop_config.json`, `.mcp.json` ou `~/
 | `CUTDOCK_STT_MODEL` / `CUTDOCK_STT_API_KEY` | *(vide)* | Modèle et clé du serveur STT |
 | `CUTDOCK_WHISPER_BIN` + `CUTDOCK_WHISPER_MODEL` | *(vide)* | Alternative STT hors-ligne (`whisper-cli`) |
 | `PEXELS_API_KEY` / `PIXABAY_API_KEY` | *(vide)* | Active les sources stock correspondantes |
+| `CUTDOCK_FONTS_DIR` | *(vide)* | Dossier de polices personnalisées (`.ttf`/`.otf`/`.ttc`), prioritaire sur les polices système |
+| `CUTDOCK_FONT_FILE` | *(vide)* | Force une police précise pour tous les clips texte (prioritaire sur `fontFamily`) |
 
 ---
 
-## MCP Tools (38)
+## MCP Tools (42)
 
 **Projet & diagnostic**
-`get_project_state` · `set_project_settings` · `undo_redo` · `save_load_project`
+`get_project_state` · `set_project_settings` · `undo_redo` · `save_load_project` · **`server_diagnostics`**
 
 **Média & pistes**
 `import_media` · `remove_media` · `add_track` · `patch_track`
@@ -133,7 +135,7 @@ Ajoutez l'entrée suivante dans `claude_desktop_config.json`, `.mcp.json` ou `~/
 `add_clip` · `add_text_clip` · `move_clip` · `trim_clip` · `split_clip` · `duplicate_clip` · `delete_clip`
 
 **Effets, texte & voix**
-`set_clip_transform` · `set_clip_filters` · `set_voice_fx` · `set_clip_text`
+`set_clip_transform` · `set_clip_filters` · `set_voice_fx` · `set_clip_text` (étendu : typographie) · **`set_clip_motion`** · **`list_motion_presets`** · **`list_fonts`**
 
 **Sourcing média**
 `get_sourcing_capabilities` · `search_stock_media` · `preview_stock_thumbnail` · `import_stock_media` · `scan_local_media` · `search_local_media`
@@ -158,6 +160,13 @@ Ajoutez l'entrée suivante dans `claude_desktop_config.json`, `.mcp.json` ou `~/
 | `generate_narration` | Synthétise **plusieurs segments TTS** (retry + nettoyage FFmpeg + normalisation LUFS) et peut les empiler bout à bout sur une piste audio (`addToTimeline`). |
 | `audio_levels` | Mesure **RMS, pic et LUFS** d'un clip ou du mix complet, et renvoie l'écart `gainToTargetDb` vers une cible (lecture seule). |
 | `export_video` | Profils plateforme, résolution custom (paires, 240–4320 px), `audioOnly`, trim `rangeStart`/`rangeEnd`, progression MCP `notifications/progress`. |
+| `server_diagnostics` | Auto-diagnostic en lecture seule : version, nombre et noms des outils réellement enregistrés, outils attendus manquants, présence de FFmpeg. |
+| `set_clip_text` | Modifie le contenu **et la typographie** d'un clip texte : `fontFamily`, `fontWeight` (`normal`/`bold`/`black`), `italic`, `textCase`, `align`, `lineHeight`, `letterSpacing`, `strokeWidth`/`strokeColor`, `shadow`/`shadowColor`, `gradient` (`from`/`to`/`angle`), `highlight`, `maxWidth`. |
+| `list_fonts` | Liste les familles réellement disponibles sur la machine (`id`, `label`, `path`, `weight`) — lecture seule. |
+| `set_clip_motion` | Applique un effet de mouvement à un clip : `kind` (`zoom-in`, `zoom-out`, `ken-burns`, `ken-burns-reverse`, `pan-left`, `pan-right`, `shake`, `pulse`, `rotate`, `slide-up`), `intensity` (0.2–3), `ease` (`linear`/`in`/`out`/`inout`). |
+| `list_motion_presets` | Renvoie les presets de mouvement nommés — lecture seule. |
+
+> **Limites connues** : les effets de mouvement s'appliquent aux clips visuels (vidéo/image), pas encore aux clips texte ; le dégradé de texte est rendu par sa teinte moyenne ; les retours à la ligne `\n` ne sont pas interprétés par drawtext (les lignes sont pré-découpées).
 
 ---
 
