@@ -18,6 +18,9 @@ tmp/
 *.cutdock.json
 CREDITS.txt
 
+# Artefacts de release (regénérés par le pipeline)
+*.mcpb
+
 # Médias binaires de test
 *.mp4
 *.webm
