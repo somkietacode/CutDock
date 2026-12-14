@@ -476,12 +476,13 @@ async function analyzeFrame(
       const r = data[o];
       const g = data[o + 1];
       const b = data[o + 2];
-      // Texte blanc sur fond rouge. Mesure locale (640x360, JPEG q4, police
-      // DejaVu en CI) : ~118 px proches du blanc ; en dessous, un glyphe
-      // antialiasé par une police fine peut être entièrement sous les seuils
-      // élevés. Le seuil « très clair » est donc doublé d'un seuil « clair »
-      // (nettement plus lumineux que le rouge de fond) qui reste impossible
-      // sans texte incrusté.
+      // Texte blanc sur fond rouge. Le nombre de pixels clairs dépend de la
+      // police : Arial (Windows) donne ~500 px pour « MILIEU » à 640x360,
+      // tandis que DejaVuSans (CI Linux, plus fine) n'en donne que ~62.
+      // Un seuil unique en pourcentage est donc arbitraire : on repère la
+      // PRÉSENCE d'un glyphe (au moins quelques dizaines de pixels clairs hors
+      // du fond rouge), pas une quantité. Un rendu sans texte donne 0.
+      
       if (r > 170 && g > 150 && b > 150) captionPixels += 1;
       if (r > 200 && g > 110 && b > 110) nearWhitePixels += 1;
       if (colors.size < 512) colors.add(`${r >> 2},${g >> 2},${b >> 2}`);
@@ -490,9 +491,11 @@ async function analyzeFrame(
   let sampledTotal = 0;
   for (let y = yMin; y < yMax; y += sampleEvery) sampledTotal += Math.ceil(width / sampleEvery);
   return {
-    hasReddishPixels:
-      captionPixels > Math.max(10, sampledTotal * 0.001) ||
-      nearWhitePixels > Math.max(25, sampledTotal * 0.0025),
+    // Un texte réellement incrusté laisse au minimum quelques dizaines de
+    // pixels clairs (62 en CI avec DejaVu, 516 avec Arial) ; une frame sans
+    // texte n'en laisse aucun. Le plafond garde le test discriminant même sur
+    // une image de grande surface.
+    hasReddishPixels: captionPixels >= 20 || nearWhitePixels >= 40,
     uniform: colors.size <= 1,
     width,
     height,
