@@ -1,0 +1,43 @@
+name: CI Probe (temporaire)
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg fontconfig fonts-dejavu-core
+      - run: npm ci
+      - name: Probe fonts
+        run: |
+          node --import tsx -e "
+            const fs = await import('node:fs');
+            const os = await import('node:os');
+            const path = await import('node:path');
+            const fonts = await import('./src/graphics/fonts.ts');
+            const ff = await import('./src/engine/ffmpeg.ts');
+            const sp = await import('./src/schema/timeline.ts');
+            fonts.resetFontCache();
+            console.log('DEFAULT_TEXT.fontFamily =', JSON.stringify(sp.DEFAULT_TEXT.fontFamily));
+            console.log('resolveFont(Inter) =', fonts.resolveFont({ family: 'Inter' }));
+            console.log('resolveFont(DejaVu Sans) =', fonts.resolveFont({ family: 'DejaVu Sans' }));
+            console.log('resolveFont(DejaVu Sans, italic) =', fonts.resolveFont({ family: 'DejaVu Sans', italic: true }));
+            console.log('resolveDrawtextFontFile =', ff.resolveDrawtextFontFile());
+            const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ov-'));
+            const custom = path.join(tmp, 'custom-font.ttf');
+            fs.writeFileSync(custom, Buffer.alloc(4096, 1));
+            process.env.CUTDOCK_FONT_FILE = custom;
+            const base = { mediaId:null, name:'T', sourcePath:null, url:null, poster:null, srcDuration:3600, start:0, in:0, out:2, volume:1, fadeIn:0, fadeOut:0, opacity:1, scale:1, x:0, y:0, muted:false, enable_audio:true, filters:{...sp.DEFAULT_FILTERS}, fx:{...sp.DEFAULT_FX}, motion:{...sp.DEFAULT_MOTION} };
+            const clip = { ...base, id:'t', kind:'text', text:{...sp.DEFAULT_TEXT, content:'X'} };
+            const project = { version:1, name:'p', ratio:'16:9', library:[], tracks:[{ id:'t1', type:'text', name:'T1', muted:false, hidden:false, locked:false, volume:1, clips:[clip] }] };
+            const g = ff.compileFfmpegArgs(project, { width:640, height:360, fps:25, includeAudio:false });
+            console.log('GRAPH AVEC OVERRIDE >>>', g.filterComplex);
+            console.log('LIB FILES =', fs.readFileSync ? 'n/a' : 'n/a');
+            console.log('FFMPEG BUILD =', require ? '' : '');
+          "
