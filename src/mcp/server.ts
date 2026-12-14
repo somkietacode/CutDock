@@ -21,6 +21,7 @@ import { measureLevels } from '../audio/levels.js';
 import { detectTtsEngine, generateNarration } from '../audio/narration.js';
 import { BridgeHandle, startBridgeServer } from '../bridge/server.js';
 import { capturePosterDataUrl, checkFfmpeg, exportProject, probeMedia, renderPreviewFrame } from '../engine/ffmpeg.js';
+import { describeMotion } from '../engine/motion.js';
 import {
   EXPORT_PROFILE_NAMES,
   MAX_EXPORT_DIMENSION,
@@ -29,15 +30,23 @@ import {
   resolveExportProfile,
 } from '../engine/presets.js';
 import { SubtitleCue, cuesFromTextClips, parseSrt, parseVtt, toSrt, toVtt } from '../engine/subtitles.js';
+import { listAvailableFonts } from '../graphics/fonts.js';
 import {
   Clip,
   DEFAULT_FILTERS,
   DEFAULT_FX,
   DEFAULT_TEXT,
   FILTER_PRESETS,
+  FontWeightSchema,
+  MOTION_PRESETS,
   MediaAsset,
+  MotionConfig,
+  MotionKindSchema,
   Project,
   RatioSchema,
+  TextAlignSchema,
+  TextCaseSchema,
+  TextGradientSchema,
   TextPosSchema,
   TrackTypeSchema,
   VOICE_PRESETS,
@@ -218,6 +227,8 @@ const EXPECTED_TOOL_NAMES = [
   'set_clip_filters',
   'set_voice_fx',
   'set_clip_text',
+  'set_clip_motion',
+  'list_motion_presets',
   'get_audio_ai_capabilities',
   'detect_silences',
   'auto_cut_silences',
@@ -689,6 +700,20 @@ export function createMcpServer(): McpServer {
         pos: TextPosSchema.optional(),
         bg: z.string().optional().describe('Fond ("transparent", "#000000cc", "#c4ff33", etc.)'),
         trackId: z.string().optional(),
+        fontFamily: z.string().optional().describe('Famille logique (Arial, Impact, Georgia…) ou chemin .ttf/.otf/.ttc'),
+        fontWeight: FontWeightSchema.optional(),
+        italic: z.boolean().optional(),
+        textCase: TextCaseSchema.optional(),
+        letterSpacing: coerceNumberInput().min(-5).max(20).optional(),
+        lineHeight: coerceNumberInput().min(0.8).max(2.5).optional(),
+        align: TextAlignSchema.optional(),
+        strokeWidth: coerceNumberInput().min(0).max(12).optional().describe('Contour (px à 720p)'),
+        strokeColor: z.string().optional(),
+        shadow: coerceNumberInput().min(0).max(20).optional().describe('Décalage d’ombre (px à 720p)'),
+        shadowColor: z.string().optional(),
+        gradient: TextGradientSchema.nullable().optional().describe('{ from, to, angle } — rendu en teinte moyenne'),
+        highlight: z.string().nullable().optional().describe('Couleur du mot surligné (karaoké)'),
+        maxWidth: coerceNumberInput().min(0.1).max(1).optional().describe('Fraction de largeur avant retour à la ligne'),
       })),
     },
     handler: async (args) => {
@@ -890,6 +915,20 @@ export function createMcpServer(): McpServer {
         color: z.string().optional(),
         pos: TextPosSchema.optional(),
         bg: z.string().optional(),
+        fontFamily: z.string().optional().describe('Famille logique (Arial, Impact, Georgia…) ou chemin .ttf/.otf/.ttc'),
+        fontWeight: FontWeightSchema.optional(),
+        italic: z.boolean().optional(),
+        textCase: TextCaseSchema.optional(),
+        letterSpacing: coerceNumberInput().min(-5).max(20).optional(),
+        lineHeight: coerceNumberInput().min(0.8).max(2.5).optional(),
+        align: TextAlignSchema.optional(),
+        strokeWidth: coerceNumberInput().min(0).max(12).optional().describe('Contour (px à 720p)'),
+        strokeColor: z.string().optional(),
+        shadow: coerceNumberInput().min(0).max(20).optional().describe('Décalage d’ombre (px à 720p)'),
+        shadowColor: z.string().optional(),
+        gradient: TextGradientSchema.nullable().optional().describe('{ from, to, angle } — rendu en teinte moyenne'),
+        highlight: z.string().nullable().optional().describe('Couleur du mot surligné (karaoké)'),
+        maxWidth: coerceNumberInput().min(0.1).max(1).optional().describe('Fraction de largeur avant retour à la ligne'),
       })),
     },
     handler: async ({ clipId, ...patch }) => {
@@ -900,6 +939,66 @@ export function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
+  },
+  {
+    name: 'list_fonts',
+    config: {
+      title: 'Lister les polices disponibles',
+      description: 'Retourne les familles de polices réellement présentes sur disque (CUTDOCK_FONTS_DIR puis polices système), utilisables dans fontFamily.',
+      inputSchema: coerceObjectInput(z.object({})),
+      annotations: { readOnlyHint: true },
+    },
+    handler: async () => {
+      const fonts = listAvailableFonts();
+      return okJson({ fonts, count: fonts.length });
+    },
+  },
+  {
+    name: 'set_clip_motion',
+    config: {
+      title: 'Appliquer un effet de mouvement',
+      description: `Applique un mouvement (${MotionKindSchema.options.join(', ')}) à un clip vidéo/image (clips texte : mouvement non rendu). Intensité 0.2–3, ease linear/in/out/inout ; ex. list_motion_presets pour les presets.`,
+      inputSchema: coerceObjectInput(z.object({
+        clipId: z.string().min(1),
+        kind: MotionKindSchema.optional(),
+        intensity: coerceNumberInput().min(0.2).max(3).optional(),
+        ease: z.enum(['linear', 'in', 'out', 'inout']).optional(),
+        preset: z.string().optional().describe('Nom de preset (MOTION_PRESETS) ; les champs explicites priment'),
+      })),
+    },
+    handler: async ({ clipId, preset, kind, intensity, ease }) => {
+      try {
+        const base: Partial<MotionConfig> = preset ? { ...MOTION_PRESETS[preset] } : {};
+        if (preset && !MOTION_PRESETS[preset]) {
+          throw new Error(`Preset mouvement inconnu "${preset}". Disponibles : ${Object.keys(MOTION_PRESETS).join(', ')}`);
+        }
+        if (kind !== undefined) base.kind = kind;
+        if (intensity !== undefined) base.intensity = intensity;
+        if (ease !== undefined) base.ease = ease;
+        const clip = store.patchClipMotion(clipId, base, 'mcp');
+        return okJson({ clip, description: describeMotion(clip.motion) });
+      } catch (err) {
+        return errResult(err);
+      }
+    },
+  },
+  {
+    name: 'list_motion_presets',
+    config: {
+      title: 'Lister les presets de mouvement',
+      description: 'Renvoie les presets de mouvement (Aucun, Zoom, Ken Burns, Panoramique, Secousse, Pulsation) et les types disponibles. Lecture seule.',
+      inputSchema: coerceObjectInput(z.object({})),
+      annotations: { readOnlyHint: true },
+    },
+    handler: async () =>
+      okJson({
+        presets: MOTION_PRESETS,
+        kinds: MotionKindSchema.options,
+        eases: ['linear', 'in', 'out', 'inout'],
+        descriptions: Object.fromEntries(
+          Object.entries(MOTION_PRESETS).map(([name, cfg]) => [name, describeMotion(cfg)]),
+        ),
+      }),
   },
   {
     name: 'get_audio_ai_capabilities',
@@ -1208,6 +1307,7 @@ export function createMcpServer(): McpServer {
               pos,
               bg,
             },
+            motion: { kind: 'none', intensity: 1, ease: 'out' },
           };
           textTrack.clips.push(subClip);
           created.push(subClip);
@@ -1294,6 +1394,7 @@ export function createMcpServer(): McpServer {
               pos,
               bg,
             },
+            motion: { kind: 'none', intensity: 1, ease: 'out' },
           };
           targetTrack.clips.push(subClip);
           created.push(subClip);

@@ -4,10 +4,13 @@ import {
   Clip,
   DEFAULT_FILTERS,
   DEFAULT_FX,
+  DEFAULT_MOTION,
   DEFAULT_TEXT,
   FILTER_PRESETS,
   Filters,
   MediaAsset,
+  MotionConfig,
+  MotionConfigSchema,
   Project,
   ProjectSchema,
   RatioKey,
@@ -344,6 +347,7 @@ export class ProjectStore {
         filters: { ...DEFAULT_FILTERS },
         fx: { ...DEFAULT_FX },
         text: { ...DEFAULT_TEXT, content: '' },
+        motion: { kind: 'none', intensity: 1, ease: 'out' },
       };
 
       target.clips.push(created);
@@ -364,6 +368,20 @@ export class ProjectStore {
       color?: string;
       pos?: TextConfig['pos'];
       bg?: string;
+      fontFamily?: TextConfig['fontFamily'];
+      fontWeight?: TextConfig['fontWeight'];
+      italic?: TextConfig['italic'];
+      textCase?: TextConfig['textCase'];
+      letterSpacing?: TextConfig['letterSpacing'];
+      lineHeight?: TextConfig['lineHeight'];
+      align?: TextConfig['align'];
+      strokeWidth?: TextConfig['strokeWidth'];
+      strokeColor?: TextConfig['strokeColor'];
+      shadow?: TextConfig['shadow'];
+      shadowColor?: TextConfig['shadowColor'];
+      gradient?: TextConfig['gradient'];
+      highlight?: TextConfig['highlight'];
+      maxWidth?: TextConfig['maxWidth'];
     },
     source = 'mcp',
   ): { clip: Clip; trackId: string } {
@@ -421,12 +439,28 @@ export class ProjectStore {
         enable_audio: true,
         filters: { ...DEFAULT_FILTERS },
         fx: { ...DEFAULT_FX },
+        motion: { ...DEFAULT_MOTION },
         text: {
+          ...DEFAULT_TEXT,
           content: params.content,
           size: clamp(params.size ?? 52, 12, 160),
           color: params.color ?? '#ffffff',
           pos: params.pos ?? 'bottom',
           bg: params.bg ?? 'transparent',
+          ...(params.fontFamily !== undefined ? { fontFamily: params.fontFamily } : {}),
+          ...(params.fontWeight !== undefined ? { fontWeight: params.fontWeight } : {}),
+          ...(params.italic !== undefined ? { italic: params.italic } : {}),
+          ...(params.textCase !== undefined ? { textCase: params.textCase } : {}),
+          ...(params.letterSpacing !== undefined ? { letterSpacing: params.letterSpacing } : {}),
+          ...(params.lineHeight !== undefined ? { lineHeight: params.lineHeight } : {}),
+          ...(params.align !== undefined ? { align: params.align } : {}),
+          ...(params.strokeWidth !== undefined ? { strokeWidth: params.strokeWidth } : {}),
+          ...(params.strokeColor !== undefined ? { strokeColor: params.strokeColor } : {}),
+          ...(params.shadow !== undefined ? { shadow: params.shadow } : {}),
+          ...(params.shadowColor !== undefined ? { shadowColor: params.shadowColor } : {}),
+          ...(params.gradient !== undefined ? { gradient: params.gradient } : {}),
+          ...(params.highlight !== undefined ? { highlight: params.highlight } : {}),
+          ...(params.maxWidth !== undefined ? { maxWidth: params.maxWidth } : {}),
         },
       };
 
@@ -649,12 +683,36 @@ export class ProjectStore {
     return this.patchClipFx(clipId, fx, source);
   }
 
+  patchClipMotion(clipId: string, motion: Partial<MotionConfig>, source = 'mcp'): Clip {
+    let updated!: Clip;
+    this.commit((draft) => {
+      const { track, clip } = this.locateClip(draft, clipId);
+      if (track.locked) throw new Error(`La piste "${track.name}" est verrouillée.`);
+      const next = { ...clip.motion, ...motion };
+      // Validation partagée avec l'import de projet : jamais de valeur hors bornes persistée.
+      clip.motion = MotionConfigSchema.parse({
+        kind: next.kind ?? 'none',
+        intensity: clamp(next.intensity ?? 1, 0.2, 3),
+        ease: next.ease ?? 'out',
+      });
+      updated = clip;
+      return draft;
+    }, source, `motion:${clipId}`);
+    return updated;
+  }
+
   patchClipText(clipId: string, patch: Partial<TextConfig>, source = 'mcp'): Clip {
     let updated!: Clip;
     this.commit((draft) => {
       const { track, clip } = this.locateClip(draft, clipId);
       if (track.locked) throw new Error(`La piste "${track.name}" est verrouillée.`);
-      clip.text = { ...clip.text, ...patch };
+      // `undefined` = champ non fourni : il ne doit jamais écraser une valeur
+      // existante (patch partiel d'outil MCP). `null` reste une valeur valide
+      // (`gradient`, `highlight`).
+      const defined = Object.fromEntries(
+        Object.entries(patch).filter(([, value]) => value !== undefined),
+      ) as Partial<TextConfig>;
+      clip.text = { ...clip.text, ...defined };
       updated = clip;
       return draft;
     }, source, `txt:${clipId}`);

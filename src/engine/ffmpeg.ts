@@ -5,7 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { Clip, Project, RATIOS, Track, clamp, durOf, uid } from '../schema/timeline.js';
+import { resolveFont } from '../graphics/fonts.js';
+import { drawtextOptionsFor } from '../graphics/typography.js';
 import { MAX_EXPORT_DIMENSION, MIN_EXPORT_DIMENSION, resolveExportProfile } from './presets.js';
+import { motionFilterChain } from './motion.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -326,6 +329,52 @@ function resolveFontFileValue(fontFile: string): DrawtextFontValue {
   return { value: escapeFontFileValue(fontFile) };
 }
 
+const WEIGHT_IS_BOLD_FACE = /(bd|b|bold|black|heavy|semibold|demi)/i;
+
+/**
+ * Police d'un clip texte : `fontFamily` (nom logique ou chemin) + graisse +
+ * italique, avec repli sur `CUTDOCK_FONT_FILE` puis la police système.
+ *
+ * `CUTDOCK_FONT_FILE` reste une surcharge globale (tests/flotte) prioritaire.
+ */
+function resolveTypographyFont(clip: Clip): string | undefined {
+  const family = clip.text.fontFamily?.trim() ?? '';
+  const weight = clip.text.fontWeight ?? 'normal';
+  const italic = clip.text.italic === true;
+  const isFileFamily = /[\\/]/.test(family) || /\.(ttf|otf|ttc)$/i.test(family);
+
+  const override = process.env.CUTDOCK_FONT_FILE?.trim();
+  const overrideFile = override ? path.resolve(override) : undefined;
+
+  // Famille explicite : chemin de fichier → il prime (le provider a désigné
+  // exactement cette variante). Nom logique → il prime sauf si l'override
+  // désigne explicitement une variante compatible graisse/italique.
+  if (family && family !== 'Inter') {
+    const resolvedFamily = resolveFont({ family, weight, italic });
+    if (isFileFamily) {
+      if (resolvedFamily) return resolvedFamily;
+    } else if (overrideFile && isExecutableFile(overrideFile)) {
+      const base = path.basename(overrideFile);
+      if (WEIGHT_IS_BOLD_FACE.test(base) === (weight !== 'normal')) return overrideFile;
+    }
+    if (resolvedFamily && !isFileFamily) return resolvedFamily;
+  }
+
+  if (overrideFile && isExecutableFile(overrideFile)) return overrideFile;
+  if (family && family !== 'Inter') {
+    const resolved = resolveFont({ family, weight, italic });
+    if (resolved) return resolved;
+  }
+
+  // Défaut : variante Bold de la police système si demandée et disponible.
+  const fallback = resolveDrawtextFontFile();
+  if (fallback && weight !== 'normal') {
+    const boldPath = path.join(path.dirname(fallback), 'arialbd.ttf');
+    if (isExecutableFile(boldPath)) return boldPath;
+  }
+  return fallback;
+}
+
 /** Isole le `text=` et les options d'un graphe `drawtext=…`. */
 function drawtextTokens(graph: string): { head: string; body: string } | null {
   const head = 'drawtext=';
@@ -400,6 +449,12 @@ export function buildVisualChain(
   steps.push(
     `scale=w='if(gt(iw/ih,${W}/${H}),-2,${targetW})':h='if(gt(iw/ih,${W}/${H}),${targetH},-2)'`,
   );
+
+  // Mouvement (zoom, Ken Burns, pan, secousse…) : APRÈS le `scale` de cadrage,
+  // AVANT les couleurs — `zoompan`/`crop` travaillent ainsi sur un cadre stable
+  // de W×H (aucune dérive de coordonnées par image). Clips texte : `motion`
+  // n'est pas rendu (drawtext), voir `src/engine/motion.ts`.
+  steps.push(...motionFilterChain(clip.motion, { W, H, fps, durationSec: dur }));
 
   const f = clip.filters;
   if (f.brightness !== 100 || f.contrast !== 100 || f.saturation !== 100) {
@@ -483,38 +538,36 @@ export function buildDrawtextFilter(
   const content = clip.text.content.trim();
   if (!content) return null;
 
-  const fontFile = resolveDrawtextFontFile();
-  if (!fontFile) {
-    console.warn(
-      `[ffmpeg] Clip texte « ${clip.name} » ignoré : aucune police système exploitable (CUTDOCK_FONT_FILE / polices système).`,
-    );
-    return null;
-  }
-  const fontValue = resolveFontFileValue(fontFile);
+  const fontFile = resolveTypographyFont(clip);
+  const fontValue = fontFile ? resolveFontFileValue(fontFile) : null;
 
   const dur = Math.max(0.01, renderDur);
-  const fs = Math.max(12, Math.round(clip.text.size * (H / 720)));
-  const yExpr =
-    clip.text.pos === 'top'
-      ? `${Math.round(H * 0.12)}-text_h/2`
-      : clip.text.pos === 'center'
-        ? `(${H}-text_h)/2`
-        : `${Math.round(H * 0.88)}-text_h`;
+  const geo = drawtextOptionsFor(clip.text, { canvasW: W, canvasH: H });
+  const fs = geo.fontsize;
+
+  if (clip.text.gradient) {
+    console.warn(
+      `[ffmpeg] Dégradé de texte ignoré pour « ${clip.name} » : drawtext ne projette pas de dégradé fiable, ` +
+        `teinte moyenne ${geo.fontcolor} appliquée (angle ${clip.text.gradient.angle}° non rendu).`,
+    );
+  }
 
   // `fontfile` termine toujours la liste d'options : un chemin Windows échappé
   // (`C\:/…`) reste ainsi le dernier token, sans quote parasite ni caractère
-  // ambigu après lui.
+  // ambigu après lui. Sans police résolue, `drawtext` reste supporté par
+  // ffmpeg via fontconfig (le texte n'est jamais muet).
   const parts = [
-    `text=${escapeDrawtext(content)}`,
     `fontsize=${fs}`,
-    `fontcolor=${ffmpegColorValue(clip.text.color || '#ffffff')}`,
-    `x=${escapeGraphExpression(`(${W}-text_w)/2`)}`,
-    `y=${escapeGraphExpression(yExpr)}`,
-    `borderw=${Math.max(0, Math.round(fs * 0.04))}`,
-    `bordercolor=black@0.85`,
-    `shadowcolor=black@0.7`,
-    `shadowx=0`,
-    `shadowy=${Math.max(1, Math.round(fs * 0.035))}`,
+    `fontcolor=${ffmpegColorValue(geo.fontcolor)}`,
+    `x=${escapeGraphExpression(geo.x)}`,
+    `y=${escapeGraphExpression(geo.y)}`,
+    `borderw=${geo.borderw}`,
+    `bordercolor=${ffmpegColorValue(geo.bordercolor)}`,
+    `shadowx=${geo.shadowx}`,
+    `shadowy=${geo.shadowy}`,
+    `shadowcolor=${ffmpegColorValue(geo.shadowcolor)}`,
+    `line_spacing=${geo.line_spacing}`,
+    `text_align=${geo.text_align}`,
     `enable=${escapeEnableExpression(
       `between(t,${renderStart.toFixed(3)},${(renderStart + dur).toFixed(3)})`,
     )}`,
@@ -532,7 +585,11 @@ export function buildDrawtextFilter(
     parts.push(`alpha=${clamp(clip.opacity, 0, 1).toFixed(3)}`);
   }
 
-  parts.push(`fontfile=${fontValue.value}`);
+  if (fontValue) parts.push(`fontfile=${fontValue.value}`);
+  // `text` en DERNIÈRE position : sa valeur peut contenir des espaces
+  // d'espacement de lettres (voir `applyLetterSpacing`). Un parseur d'options
+  // tolère un blanc après `key=`, mais pas l'inverse.
+  parts.push(`text=${escapeDrawtext(geo.text)}`);
   return `drawtext=${parts.join(':')}`;
 }
 

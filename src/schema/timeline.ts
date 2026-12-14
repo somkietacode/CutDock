@@ -86,12 +86,49 @@ export const VOICE_PRESETS: Record<string, VoiceFx & { volume: number }> = {
 export const TextPosSchema = z.enum(['top', 'center', 'bottom']);
 export type TextPos = z.infer<typeof TextPosSchema>;
 
+export const FontWeightSchema = z.enum(['normal', 'bold', 'black']);
+export type FontWeight = z.infer<typeof FontWeightSchema>;
+
+export const TextCaseSchema = z.enum(['none', 'upper', 'lower', 'title']);
+export type TextCase = z.infer<typeof TextCaseSchema>;
+
+export const TextAlignSchema = z.enum(['left', 'center', 'right']);
+export type TextAlign = z.infer<typeof TextAlignSchema>;
+
+export const TextGradientSchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  angle: z.number().default(90),
+});
+export type TextGradient = z.infer<typeof TextGradientSchema>;
+
+/**
+ * Toutes les propriétés typographiques sont optionnelles AVEC défaut : un
+ * `text` historique (`content/size/color/pos/bg`) reste valide tel quel et se
+ * complète rétro-compatibilité (aucun champ requis ajouté).
+ */
 export const TextConfigSchema = z.object({
   content: z.string().default('Votre texte'),
   size: z.number().min(12).max(160).default(52),
   color: z.string().default('#ffffff'),
   pos: TextPosSchema.default('bottom'),
   bg: z.string().default('transparent'),
+  fontFamily: z.string().default('Inter'),
+  fontWeight: FontWeightSchema.default('normal'),
+  italic: z.boolean().default(false),
+  textCase: TextCaseSchema.default('none'),
+  letterSpacing: z.number().min(-5).max(20).default(0),
+  lineHeight: z.number().min(0.8).max(2.5).default(1.2),
+  align: TextAlignSchema.default('center'),
+  strokeWidth: z.number().min(0).max(12).default(0),
+  strokeColor: z.string().default('#000000'),
+  shadow: z.number().min(0).max(20).default(0),
+  shadowColor: z.string().default('#00000099'),
+  gradient: TextGradientSchema.nullable().default(null),
+  /** Couleur du mot mis en avant (base karaoké) ; ignorée par drawtext. */
+  highlight: z.string().nullable().default(null),
+  /** Fraction de la largeur du cadre occupée par le texte (retour à la ligne). */
+  maxWidth: z.number().min(0.1).max(1).default(0.9),
 });
 export type TextConfig = z.infer<typeof TextConfigSchema>;
 
@@ -101,6 +138,45 @@ export const DEFAULT_TEXT: TextConfig = {
   color: '#ffffff',
   pos: 'bottom',
   bg: 'transparent',
+  fontFamily: 'Inter',
+  fontWeight: 'normal',
+  italic: false,
+  textCase: 'none',
+  letterSpacing: 0,
+  lineHeight: 1.2,
+  align: 'center',
+  strokeWidth: 0,
+  strokeColor: '#000000',
+  shadow: 0,
+  shadowColor: '#00000099',
+  gradient: null,
+  highlight: null,
+  maxWidth: 0.9,
+};
+
+export const MotionKindSchema = z.enum(['none', 'zoom-in', 'zoom-out', 'ken-burns', 'ken-burns-reverse', 'pan-left', 'pan-right', 'shake', 'pulse', 'rotate', 'slide-up']);
+export type MotionKind = z.infer<typeof MotionKindSchema>;
+
+export const MotionConfigSchema = z.object({
+  kind: MotionKindSchema.default('none'),
+  intensity: z.number().min(0.2).max(3).default(1),
+  ease: z.enum(['linear', 'in', 'out', 'inout']).default('out'),
+});
+export type MotionConfig = z.infer<typeof MotionConfigSchema>;
+
+export const DEFAULT_MOTION: MotionConfig = { kind: 'none', intensity: 1, ease: 'out' };
+
+/** Presets de mouvement exposés à l'UI/MCP (clé = libellé affiché). */
+export const MOTION_PRESETS: Record<string, MotionConfig> = {
+  Aucun: { kind: 'none', intensity: 1, ease: 'out' },
+  'Zoom lent': { kind: 'zoom-in', intensity: 1.1, ease: 'out' },
+  'Zoom rapide': { kind: 'zoom-in', intensity: 1.35, ease: 'out' },
+  'Dézoom': { kind: 'zoom-out', intensity: 1.25, ease: 'inout' },
+  'Ken Burns': { kind: 'ken-burns', intensity: 1.2, ease: 'linear' },
+  'Ken Burns inversé': { kind: 'ken-burns-reverse', intensity: 1.2, ease: 'linear' },
+  'Panoramique droite': { kind: 'pan-right', intensity: 1.0, ease: 'linear' },
+  'Secousse': { kind: 'shake', intensity: 1.0, ease: 'linear' },
+  'Pulsation': { kind: 'pulse', intensity: 1.1, ease: 'inout' },
 };
 
 export const ClipSchema = z.object({
@@ -128,6 +204,7 @@ export const ClipSchema = z.object({
   filters: FiltersSchema.default({ ...DEFAULT_FILTERS }),
   fx: VoiceFxSchema.default({ ...DEFAULT_FX }),
   text: TextConfigSchema.default({ ...DEFAULT_TEXT }),
+  motion: MotionConfigSchema.default({ kind: 'none', intensity: 1, ease: 'out' }),
 });
 export type Clip = z.infer<typeof ClipSchema>;
 

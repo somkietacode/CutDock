@@ -7,10 +7,14 @@
 
 - **Interface web temps réel** synchronisée en WebSocket avec votre agent MCP (thème *Obsidian & Volt*).
 - **Une seule timeline JSON** (`.cutdock.json`), montage 100 % non destructif avec `undo` / `redo` unifiés.
-- **Serveur MCP `stdio`** (SDK TypeScript + Zod v4) : **38 tools**, **3 resources**, inspection visuelle de frames et export FFmpeg MP4/WebM avec progression live.
+- **Serveur MCP `stdio`** (SDK TypeScript + Zod v4) : **42 tools**, **3 resources**, inspection visuelle de frames et export FFmpeg MP4/WebM avec progression live.
 - **Sous-titres** : import/export **SRT / VTT**, transcription **Whisper**, découpe automatique des cues.
 - **Audio** : détection de silences & jump-cut, voix off **TTS local** (Kokoro-FastAPI / Speaches / Piper), narration multi-segments, mesure **RMS / pic / LUFS** et normalisation **-16 LUFS**.
-- **Sourcing média** : **Openverse** et **Wikimedia Commons** (sans clé API), **Pexels** / **Pixabay** optionnels, attribution automatique dans `CREDITS.txt`, indexation locale incrémentale.
+- **Sourcing média** : **Openverse** et **Wikimedia Commons** (sans clé API), **Pexels** / **Pixabay** optionnels, attribution automatique dans `CREDITS.txt`, indexation locale incrémentale, **score d'exploitabilité verticale** (rejet des affiches et des médias trop petits après recadrage).
+- **Typographie** : 30+ familles système (Arial, Impact, Segoe UI, Georgia, Verdana, Courier New…), graisse, italique, casse, alignement, interligne, contour, ombre et police personnalisée via `CUTDOCK_FONTS_DIR`.
+- **Effets de mouvement** : zoom avant/arrière, **Ken Burns** (et inversé), panoramique, secousse, pulsation, rotation, slide — avec intensité et courbe d'accélération.
+
+> **Dépannage FFmpeg** : les outils MCP sont reconstruits individuellement au démarrage ; `server_diagnostics` renvoie la liste des outils réellement disponibles. Voir [docs/troubleshooting-mcp-tools.md](docs/troubleshooting-mcp-tools.md).
 
 ---
 
