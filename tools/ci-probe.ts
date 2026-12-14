@@ -77,6 +77,12 @@ async function main(): Promise<void> {
     const idx = withOverride.filterComplex.indexOf('fontfile=');
     log('OVERRIDE_NODE', idx >= 0 ? withOverride.filterComplex.slice(idx, idx + 90) : 'AUCUN fontfile');
     log('OVERRIDE_EXPECTED', custom);
+    log('DBG isExec', JSON.stringify({ exists: fs.existsSync(custom), isFile: fs.statSync(custom).isFile(), resolved: path.resolve(custom) }));
+    const sp2 = await import('../src/schema/timeline.js');
+    log('DBG fontFamily', JSON.stringify(textClip.text.fontFamily), 'weight', textClip.text.fontWeight, 'italic', textClip.text.italic);
+    log('DBG env', process.env.CUTDOCK_FONT_FILE);
+    log('DBG ffmpeg module id', (await import('../src/engine/ffmpeg.js')).compileFfmpegArgs.toString().includes('CUTDOCK_FONT_FILE') ? 'corrige' : 'ANCIENNE VERSION');
+
     assert.ok(withOverride.filterComplex.includes('custom-font'), 'override absent du graphe');
   } catch (err) {
     log('OVERRIDE_ERROR', err instanceof Error ? err.message : String(err));
