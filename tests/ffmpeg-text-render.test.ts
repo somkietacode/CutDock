@@ -158,6 +158,7 @@ describe('compileFfmpegArgs — drawtext expose un fontfile absolu (BUG-03)', ()
       assert.ok(nodes.length > 0);
       const fontFile = fontfileRaw(nodes[0]);
       const normalized = fontFile ? normalizeFontPath(fontFile) : null;
+      console.error('[DIAG-OVERRIDE]', JSON.stringify({ env: process.env.CUTDOCK_FONT_FILE, raw: fontFile, normalized, node: nodes[0].slice(0, 200) }));
       assert.ok(normalized, `BUG-03 : aucun fontfile dans "${nodes[0]}"`);
       // Comparaison via `path.resolve` : séparateurs Windows (`\` vs `/`) normalisés.
       assert.equal(
