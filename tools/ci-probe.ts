@@ -61,6 +61,14 @@ async function main(): Promise<void> {
     log('PREVIEW_ERROR', err instanceof Error ? err.message : String(err));
   }
 
+  const customPath = path.join(tmp, 'custom-font.ttf');
+  fs.writeFileSync(customPath, Buffer.alloc(4096, 1));
+  const st = fs.statSync(customPath);
+  log('DIAG file isFile', st.isFile(), 'size', st.size, 'ext', path.extname(customPath), 'extLower', path.extname(customPath).toLowerCase(), 'inSet', ['.ttf', '.otf', '.ttc'].includes(path.extname(customPath).toLowerCase()));
+  log('DIAG FONT_EXTENSIONS visible immédiatement ?', (await import('../src/graphics/fonts.js')).resolveFont({ family: customPath }) ?? 'undefined');
+  process.env.CUTDOCK_FONT_FILE = customPath;
+  log('DIAG env after set', process.env.CUTDOCK_FONT_FILE);
+
   const custom = path.join(tmp, 'custom-font.ttf');
   fs.writeFileSync(custom, Buffer.alloc(4096, 1));
   process.env.CUTDOCK_FONT_FILE = custom;
