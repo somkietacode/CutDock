@@ -268,10 +268,19 @@ function escapeEnableExpression(expr: string): string {
 
 type DrawtextFontValue = { value: string };
 
+/**
+ * Un fichier existe-t-il et est-il lisible ?
+ *
+ * Régression corrigée : ce test exigeait le bit `X_OK` sur POSIX, ce qui
+ * REJETAIT toute police copiée par un utilisateur ou une suite de tests
+ * (`fs.writeFile` crée un fichier en 0644) : `CUTDOCK_FONT_FILE` était alors
+ * ignoré sur Linux/macOS alors qu'il fonctionnait sous Windows. Une police est
+ * une donnée lue par ffmpeg, jamais un exécutable : seul `R_OK` est requis.
+ */
 const isExecutableFile = (filePath: string): boolean => {
   try {
     if (!fsSync.statSync(filePath).isFile()) return false;
-    if (process.platform !== 'win32') fsSync.accessSync(filePath, fsSync.constants.X_OK);
+    fsSync.accessSync(filePath, fsSync.constants.R_OK);
     return true;
   } catch {
     return false;
