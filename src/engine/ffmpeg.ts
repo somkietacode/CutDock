@@ -873,7 +873,9 @@ export function compileFfmpegArgs(
         : `${inputs}amix=inputs=${audioLabels.length}:duration=longest:normalize=0[mixout]`;
     // Fenêtre audio finale, en PTS timeline : ici l'origine audio est 0 (pas de
     // `setpts+PTS` sur le mix), donc la fenêtre s'étend sur toute la durée rendue.
-    const audioEnd = Math.max(0.1, renderDur);
+    // Hors aperçu `renderDur` vaut 0 (il n'est calculé qu'en mode `preview`) :
+    // utiliser `total` sous peine de couper l'audio à 0,1 s à l'export.
+    const audioEnd = Math.max(0.1, preview ? renderDur : total);
 
     // 1) Étalonnage du mix sur toute la durée : silence d'appoint (loudnorm ne
     //    doit pas mesurer une piste courte isolément) puis normalisation EBU

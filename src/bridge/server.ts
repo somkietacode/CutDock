@@ -255,7 +255,7 @@ export async function startBridgeServer(options: {
           width?: number;
           height?: number;
           audioOnly?: boolean;
-          range?: { start?: number; end?: number };
+          range?: { start?: number; end?: number; startIn?: number; startOut?: number };
         };
 
         const profile = typeof body?.profile === 'string' ? body.profile : undefined;
@@ -265,8 +265,11 @@ export async function startBridgeServer(options: {
 
         let range: { start: number; end: number } | undefined;
         if (body?.range && typeof body.range === 'object') {
-          const start = Number(body.range.start);
-          const end = Number(body.range.end);
+          // L'UI envoie `startIn`/`startOut` ; l'API MCP `start`/`end`. On accepte
+          // les deux (sinon 400 systématique à l'export manuel depuis l'interface).
+          const r = body.range as { start?: unknown; end?: unknown; startIn?: unknown; startOut?: unknown };
+          const start = Number(r.start ?? r.startIn);
+          const end = Number(r.end ?? r.startOut);
           if (!Number.isFinite(start) || !Number.isFinite(end)) {
             res.writeHead(400, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: 'Plage d’export invalide : range.start et range.end doivent être numériques.' }));
