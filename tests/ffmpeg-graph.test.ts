@@ -441,7 +441,6 @@ describe('rendu de l’instant demandé (BUG-04)', { timeout: 300_000 }, async (
     assert.ok(buffer.length > 500, 'La frame rendue est vide (JPEG noir)');
 
     const { hasReddishPixels, uniform } = await analyzeFrame(buffer);
-    console.error('[DIAG-FRAME]', JSON.stringify({ bytes: buffer.length, hasReddishPixels, uniform, env: process.env.CUTDOCK_FONT_FILE }));
     assert.equal(uniform, false, 'BUG-03/04 : image uniforme (texte et/ou média absents)');
     assert.ok(
       hasReddishPixels,
