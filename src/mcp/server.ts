@@ -200,7 +200,7 @@ function findClipById(project: Project, clipId: string): { clip: Clip; trackId: 
 }
 
 const MCP_NAME = 'cutdock';
-const MCP_VERSION = '0.2.2';
+const MCP_VERSION = '0.2.3';
 
 const EXPECTED_TOOL_NAMES = [
   'get_project_state',
