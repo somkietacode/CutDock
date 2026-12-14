@@ -314,11 +314,18 @@ function pickFace(entry: FontFamily, weight: FontWeightName, italic: boolean): s
   // variante régulière (Impact n'a qu'un seul dessin).
   const weights: FontWeightName[] =
     weight === 'black' ? ['black', 'bold', 'normal'] : weight === 'bold' ? ['bold', 'normal'] : ['normal'];
-  for (const wanted of weights) {
-    for (const face of entry.faces) {
-      if (face.weight !== wanted || face.italic !== italic) continue;
-      const found = index.get(face.fileName.toLowerCase());
-      if (found) return found;
+  // Repli italique -> droit : `fonts-dejavu-core` (CI Ubuntu) ne fournit PAS
+  // les obliques (`DejaVuSans-Oblique.ttf` est dans `fonts-dejavu-extra`).
+  // Sans ce repli, `resolveFont({ family: 'DejaVu Sans', italic: true })`
+  // renvoyait `undefined` sur Linux alors qu'une variante droite existe.
+  const italics = italic ? [true, false] : [false];
+  for (const wantItalic of italics) {
+    for (const wanted of weights) {
+      for (const face of entry.faces) {
+        if (face.weight !== wanted || face.italic !== wantItalic) continue;
+        const found = index.get(face.fileName.toLowerCase());
+        if (found) return found;
+      }
     }
   }
   return undefined;

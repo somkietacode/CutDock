@@ -329,13 +329,19 @@ function resolveFontFileValue(fontFile: string): DrawtextFontValue {
   return { value: escapeFontFileValue(fontFile) };
 }
 
-const WEIGHT_IS_BOLD_FACE = /(bd|b|bold|black|heavy|semibold|demi)/i;
-
 /**
  * Police d'un clip texte : `fontFamily` (nom logique ou chemin) + graisse +
- * italique, avec repli sur `CUTDOCK_FONT_FILE` puis la police système.
+ * italique, puis `CUTDOCK_FONT_FILE`, puis la police système.
  *
- * `CUTDOCK_FONT_FILE` reste une surcharge globale (tests/flotte) prioritaire.
+ * PRIORITÉS (contrat de test `ffmpeg-text-render`) :
+ * 1. `CUTDOCK_FONT_FILE` — surcharge explicite globale, prioritaire sur TOUT
+ *    (y compris le `fontFamily` par défaut `Inter`).
+ * 2. `fontFamily` explicite (chemin de fichier ou nom logique résolu).
+ * 3. Police système de repli (`resolveDrawtextFontFile`).
+ *
+ * Régression corrigée : `CUTDOCK_FONT_FILE` était consulté APRÈS la famille
+ * par défaut, donc ignoré dès que `DEFAULT_TEXT.fontFamily` était résolu —
+ * l'override ne fonctionnait que sur un système sans police système.
  */
 function resolveTypographyFont(clip: Clip): string | undefined {
   const family = clip.text.fontFamily?.trim() ?? '';
@@ -344,29 +350,17 @@ function resolveTypographyFont(clip: Clip): string | undefined {
   const isFileFamily = /[\\/]/.test(family) || /\.(ttf|otf|ttc)$/i.test(family);
 
   const override = process.env.CUTDOCK_FONT_FILE?.trim();
-  const overrideFile = override ? path.resolve(override) : undefined;
-
-  // Famille explicite : chemin de fichier → il prime (le provider a désigné
-  // exactement cette variante). Nom logique → il prime sauf si l'override
-  // désigne explicitement une variante compatible graisse/italique.
-  if (family && family !== 'Inter') {
-    const resolvedFamily = resolveFont({ family, weight, italic });
-    if (isFileFamily) {
-      if (resolvedFamily) return resolvedFamily;
-    } else if (overrideFile && isExecutableFile(overrideFile)) {
-      const base = path.basename(overrideFile);
-      if (WEIGHT_IS_BOLD_FACE.test(base) === (weight !== 'normal')) return overrideFile;
-    }
-    if (resolvedFamily && !isFileFamily) return resolvedFamily;
+  if (override) {
+    const overrideFile = path.resolve(override);
+    if (isExecutableFile(overrideFile)) return overrideFile;
   }
 
-  if (overrideFile && isExecutableFile(overrideFile)) return overrideFile;
-  if (family && family !== 'Inter') {
+  if (family) {
     const resolved = resolveFont({ family, weight, italic });
     if (resolved) return resolved;
+    if (isFileFamily && isExecutableFile(path.resolve(family))) return path.resolve(family);
   }
 
-  // Défaut : variante Bold de la police système si demandée et disponible.
   const fallback = resolveDrawtextFontFile();
   if (fallback && weight !== 'normal') {
     const boldPath = path.join(path.dirname(fallback), 'arialbd.ttf');
