@@ -340,6 +340,7 @@ export class ProjectStore {
         x: 0,
         y: 0,
         muted: false,
+        enable_audio: true,
         filters: { ...DEFAULT_FILTERS },
         fx: { ...DEFAULT_FX },
         text: { ...DEFAULT_TEXT, content: '' },
@@ -417,6 +418,7 @@ export class ProjectStore {
         x: 0,
         y: 0,
         muted: false,
+        enable_audio: true,
         filters: { ...DEFAULT_FILTERS },
         fx: { ...DEFAULT_FX },
         text: {
@@ -444,6 +446,13 @@ export class ProjectStore {
     throw new Error(`Clip introuvable : ${clipId}`);
   }
 
+  /**
+   * Déplace un clip à l'instant EXACT demandé (`Math.max(0, newStart)`), sur sa
+   * piste ou sur `targetTrackId`. Contrairement aux ajouts (qui cherchent le
+   * créneau libre le plus proche), aucun glissement silencieux n'est effectué :
+   * si la position exacte chevauche un autre clip de la piste cible, une erreur
+   * explicite est levée pour que l'appelant choisisse un autre instant.
+   */
   moveClip(clipId: string, newStart: number, targetTrackId?: string, source = 'mcp'): { clip: Clip; trackId: string } {
     let result!: { clip: Clip; trackId: string };
     this.commit((draft) => {
@@ -457,12 +466,22 @@ export class ProjectStore {
         throw new Error(`La piste "${dest.name}" (${dest.type}) n'accepte pas le type "${clip.kind}".`);
       }
 
-      const placed = resolvePlacement(dest.clips, clipId, Math.max(0, newStart), durOf(clip));
-      if (placed === null) {
-        throw new Error(`Aucun espace libre disponible sur la piste "${dest.name}" autour de ${newStart.toFixed(2)}s.`);
+      const exactStart = Math.max(0, newStart);
+      const placed = resolvePlacement(dest.clips, clipId, exactStart, durOf(clip));
+      if (placed === null || Math.abs(placed - exactStart) > 0.02) {
+        const blocking = dest.clips.find(
+          (c) =>
+            c.id !== clipId &&
+            exactStart < c.start + durOf(c) - 0.01 &&
+            exactStart + durOf(clip) > c.start + 0.01,
+        );
+        const who = blocking ? `le clip "${blocking.name}" [${blocking.start.toFixed(2)}s → ${(blocking.start + durOf(blocking)).toFixed(2)}s]` : 'un autre clip';
+        throw new Error(
+          `Impossible de déplacer le clip à ${exactStart.toFixed(2)}s : chevauche ${who} sur la piste "${dest.name}". Choisissez un autre instant.`,
+        );
       }
 
-      clip.start = placed;
+      clip.start = exactStart;
       if (dest.id !== srcTrack.id) {
         srcTrack.clips.splice(index, 1);
         dest.clips.push(clip);
@@ -491,7 +510,9 @@ export class ProjectStore {
 
       const resolved = resolvePlacement(track.clips, clipId, nextStart, nextDur);
       if (resolved === null || Math.abs(resolved - nextStart) > 0.02) {
-        throw new Error(`Impossible de rogner le clip : chevauchement avec un clip voisin sur la piste "${track.name}".`);
+        throw new Error(
+          `Impossible de rogner le clip à ${nextStart.toFixed(2)}s : chevauche un clip voisin sur la piste "${track.name}". Choisissez un autre instant.`,
+        );
       }
 
       clip.start = nextStart;

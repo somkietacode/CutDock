@@ -123,6 +123,8 @@ export const ClipSchema = z.object({
   x: z.number().min(-1).max(1).default(0),
   y: z.number().min(-1).max(1).default(0),
   muted: z.boolean().default(false),
+  /** `false` = aucun flux audio ouvert au rendu (clip/source muet, hors mix). */
+  enable_audio: z.boolean().default(true),
   filters: FiltersSchema.default({ ...DEFAULT_FILTERS }),
   fx: VoiceFxSchema.default({ ...DEFAULT_FX }),
   text: TextConfigSchema.default({ ...DEFAULT_TEXT }),

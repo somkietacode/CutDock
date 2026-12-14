@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
@@ -53,6 +54,8 @@ import {
   searchStockMedia,
 } from '../sourcing/stock.js';
 import { ProjectStore } from '../state/store.js';
+import { coerceNumberInput, coerceObjectInput } from './schema-args.js';
+import { assertUniqueToolNames, installTools, logStderr, type InstallToolsResult, type ToolDefinition } from './tool-registry.js';
 
 const workspaceDir = path.resolve(process.env.CUTDOCK_WORKSPACE || path.join(process.cwd(), 'workspace'));
 const allowedDirs = [
@@ -187,10 +190,83 @@ function findClipById(project: Project, clipId: string): { clip: Clip; trackId: 
   throw new Error(`Clip introuvable : ${clipId}`);
 }
 
-function createMcpServer(): McpServer {
+const MCP_NAME = 'cutdock';
+const MCP_VERSION = '0.2.1';
+
+const EXPECTED_TOOL_NAMES = [
+  'get_project_state',
+  'set_project_settings',
+  'undo_redo',
+  'get_sourcing_capabilities',
+  'search_stock_media',
+  'preview_stock_thumbnail',
+  'import_stock_media',
+  'scan_local_media',
+  'search_local_media',
+  'import_media',
+  'remove_media',
+  'add_track',
+  'patch_track',
+  'add_clip',
+  'add_text_clip',
+  'move_clip',
+  'trim_clip',
+  'split_clip',
+  'duplicate_clip',
+  'delete_clip',
+  'set_clip_transform',
+  'set_clip_filters',
+  'set_voice_fx',
+  'set_clip_text',
+  'get_audio_ai_capabilities',
+  'detect_silences',
+  'auto_cut_silences',
+  'generate_voiceover',
+  'auto_subtitle',
+  'import_subtitles',
+  'export_subtitles',
+  'generate_narration',
+  'audio_levels',
+  'render_preview_frame',
+  'export_video',
+  'save_load_project',
+  'karaoke_prepare',
+  'karaoke_status',
+] as const;
+
+/** Dernier rapport d'installation des outils (exposé par `server_diagnostics`). */
+let lastInstallReport: InstallToolsResult = { registered: [], failed: [] };
+
+/** Réponse de diagnostic : état du registre, outils manquants, présence FFmpeg. */
+async function buildDiagnosticsPayload() {
+  const names = lastInstallReport.registered;
+  const registered = new Set(names);
+  const missingExpected = EXPECTED_TOOL_NAMES.filter((n) => !registered.has(n));
+  return okJson({
+    server: { name: MCP_NAME, version: MCP_VERSION },
+    tools: { count: names.length, names, missingExpected, failed: lastInstallReport.failed },
+    ffmpeg: await checkFfmpeg(),
+    stdoutPolicy: 'stderr-only',
+    timestamp: new Date().toISOString(),
+  });
+}
+
+/** Outil d'auto-diagnostic du registre (BUG-05). */
+const DIAGNOSTICS_TOOL: ToolDefinition = {
+  name: 'server_diagnostics',
+  config: {
+    title: 'Diagnostic du serveur MCP',
+    description: 'Version, nombre et noms des outils enregistrés, outils attendus manquants, présence FFmpeg et horodatage. Lecture seule.',
+    inputSchema: coerceObjectInput(z.object({})),
+    annotations: { readOnlyHint: true },
+  },
+  handler: () => buildDiagnosticsPayload(),
+};
+
+export function createMcpServer(): McpServer {
   const server = new McpServer({
-    name: 'cutdock',
-    version: '0.1.0',
+    name: MCP_NAME,
+    version: MCP_VERSION,
   });
 
   // ===================================================================
@@ -273,15 +349,16 @@ function createMcpServer(): McpServer {
   // Outils : Projet & Diagnostic
   // ===================================================================
 
-  server.registerTool(
-    'get_project_state',
-    {
+  const toolDefinitions: ToolDefinition[] = [
+  {
+    name: 'get_project_state',
+    config: {
       title: 'Lire l’état du projet',
       description: 'Retourne l’URL de l’interface web CutDock, la durée totale, la bibliothèque média et toutes les pistes/clips.',
-      inputSchema: z.object({}),
+      inputSchema: coerceObjectInput(z.object({})),
       annotations: { readOnlyHint: true },
     },
-    async () => {
+    handler: async () => {
       const ff = await checkFfmpeg();
       return okJson({
         uiUrl: bridge?.url ?? null,
@@ -293,19 +370,18 @@ function createMcpServer(): McpServer {
         project: store.getProject(),
       });
     },
-  );
-
-  server.registerTool(
-    'set_project_settings',
-    {
+  },
+  {
+    name: 'set_project_settings',
+    config: {
       title: 'Configurer le projet',
       description: 'Modifie le nom du projet et/ou le ratio vidéo (16:9, 9:16, 1:1, 4:5).',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         name: z.string().min(1).max(80).optional().describe('Nom du projet'),
         ratio: RatioSchema.optional().describe('Format cible : 16:9, 9:16, 1:1 ou 4:5'),
-      }),
+      })),
     },
-    async ({ name, ratio }) => {
+    handler: async ({ name, ratio }) => {
       try {
         if (name !== undefined) store.setProjectName(name, 'mcp');
         if (ratio !== undefined) store.setRatio(ratio, 'mcp');
@@ -314,58 +390,51 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'undo_redo',
-    {
+  },
+  {
+    name: 'undo_redo',
+    config: {
       title: 'Annuler ou rétablir',
       description: 'Annule (undo) ou rétablit (redo) la dernière opération sur la timeline.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         action: z.enum(['undo', 'redo']),
-      }),
+      })),
     },
-    async ({ action }) => {
+    handler: async ({ action }) => {
       const res = action === 'undo' ? store.undo('mcp') : store.redo('mcp');
       return okJson({ ok: res.ok, totalDuration: store.getTotalDuration(), canUndo: store.canUndo(), canRedo: store.canRedo() });
     },
-  );
-
-  // ===================================================================
-  // Outils Phase 2 : Sourcing Stock & Recherche Locale
-  // ===================================================================
-
-  server.registerTool(
-    'get_sourcing_capabilities',
-    {
+  },
+  {
+    name: 'get_sourcing_capabilities',
+    config: {
       title: 'Vérifier les sources médias disponibles',
       description: 'Indique les plateformes stock activées (Openverse, Wikimedia, Pexels, Pixabay) et les dossiers locaux autorisés.',
-      inputSchema: z.object({}),
+      inputSchema: coerceObjectInput(z.object({})),
       annotations: { readOnlyHint: true },
     },
-    async () =>
+    handler: () =>
       okJson({
         stock: getSourcingCapabilities(),
         allowedLocalDirs: allowedDirs,
       }),
-  );
-
-  server.registerTool(
-    'search_stock_media',
-    {
+  },
+  {
+    name: 'search_stock_media',
+    config: {
       title: 'Rechercher des médias libres / stock',
       description: 'Recherche des images, vidéos B-roll ou fichiers audio sur Openverse, Wikimedia Commons, Pexels et Pixabay.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         query: z.string().min(1).describe('Mots-clés de recherche (l’anglais donne souvent plus de résultats stock)'),
         kind: z.enum(['image', 'video', 'audio']),
         providers: z.array(z.enum(['openverse', 'wikimedia', 'pexels', 'pixabay'])).optional(),
-        limit: z.number().int().min(1).max(20).default(6),
+        limit: coerceNumberInput().int().min(1).max(20).default(6),
         commercialOnly: z.boolean().default(true).describe('Filtrer les licences compatibles usage commercial sur Openverse'),
         orientation: z.enum(['landscape', 'portrait', 'square']).optional(),
-      }),
+      })),
       annotations: { readOnlyHint: true },
     },
-    async (args) => {
+    handler: async (args) => {
       try {
         const res = await searchStockMedia(args);
         return okJson(res);
@@ -373,19 +442,18 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'preview_stock_thumbnail',
-    {
+  },
+  {
+    name: 'preview_stock_thumbnail',
+    config: {
       title: 'Prévisualiser un résultat stock (Vision)',
       description: 'Télécharge uniquement la miniature d’un résultat stock pour vérifier visuellement le cadrage/sujet avant d’importer le fichier complet.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         stockId: z.string().min(1),
-      }),
+      })),
       annotations: { readOnlyHint: true },
     },
-    async ({ stockId }) => {
+    handler: async ({ stockId }) => {
       try {
         const preview = await fetchStockThumbnail(stockId);
         return {
@@ -401,21 +469,20 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'import_stock_media',
-    {
+  },
+  {
+    name: 'import_stock_media',
+    config: {
       title: 'Télécharger et importer un média stock',
       description: 'Télécharge un résultat stock dans workspace/media, met à jour CREDITS.txt et l’ajoute à la bibliothèque (et optionnellement sur la timeline).',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         stockId: z.string().min(1),
         addToTimeline: z.boolean().default(true),
-        start: z.number().min(0).optional(),
+        start: coerceNumberInput().min(0).optional(),
         trackId: z.string().optional(),
-      }),
+      })),
     },
-    async ({ stockId, addToTimeline, start, trackId }) => {
+    handler: async ({ stockId, addToTimeline, start, trackId }) => {
       try {
         const { asset, item, creditsPath } = await downloadStockAsset({ stockId, workspaceDir });
         store.addMediaAsset(asset, 'mcp');
@@ -437,18 +504,17 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'scan_local_media',
-    {
+  },
+  {
+    name: 'scan_local_media',
+    config: {
       title: 'Scanner les médias locaux',
       description: 'Indexe les vidéos, images et audios présents dans les dossiers autorisés (avec cache ffprobe incrémental).',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         scanDirs: z.array(z.string().min(1)).optional().describe('Sous-dossiers optionnels à scanner'),
-      }),
+      })),
     },
-    async ({ scanDirs }) => {
+    handler: async ({ scanDirs }) => {
       try {
         const stats = await scanLocalMedia({ workspaceDir, allowedDirs, scanDirs });
         return okJson(stats);
@@ -456,25 +522,24 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'search_local_media',
-    {
+  },
+  {
+    name: 'search_local_media',
+    config: {
       title: 'Rechercher dans les médias locaux',
       description: 'Recherche parmi les rushs locaux indexés par nom, dossier, type, orientation (landscape/portrait/square), durée et audio.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         query: z.string().optional(),
         kind: z.enum(['video', 'image', 'audio']).optional(),
         orientation: z.enum(['landscape', 'portrait', 'square']).optional(),
-        minDuration: z.number().min(0).optional(),
-        maxDuration: z.number().min(0).optional(),
+        minDuration: coerceNumberInput().min(0).optional(),
+        maxDuration: coerceNumberInput().min(0).optional(),
         hasAudio: z.boolean().optional(),
-        limit: z.number().int().min(1).max(50).default(20),
-      }),
+        limit: coerceNumberInput().int().min(1).max(50).default(20),
+      })),
       annotations: { readOnlyHint: true },
     },
-    async (args) => {
+    handler: async (args) => {
       try {
         const results = await searchLocalMedia({ workspaceDir, allowedDirs, ...args });
         return okJson(results);
@@ -482,25 +547,20 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  // ===================================================================
-  // Outils : Médias & Pistes
-  // ===================================================================
-
-  server.registerTool(
-    'import_media',
-    {
+  },
+  {
+    name: 'import_media',
+    config: {
       title: 'Importer un média local',
       description: 'Analyse un fichier vidéo, image ou audio avec ffprobe, génère une miniature et l’ajoute à la bibliothèque (et optionnellement sur la timeline).',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         filePath: z.string().min(1).describe('Chemin local du fichier (relatif au workspace ou absolu autorisé)'),
         addToTimeline: z.boolean().default(true).describe('Ajouter automatiquement un clip sur la timeline'),
-        start: z.number().min(0).optional().describe('Position de départ en secondes si ajouté à la timeline'),
+        start: coerceNumberInput().min(0).optional().describe('Position de départ en secondes si ajouté à la timeline'),
         trackId: z.string().optional().describe('ID de piste cible optionnel'),
-      }),
+      })),
     },
-    async ({ filePath, addToTimeline, start, trackId }) => {
+    handler: async ({ filePath, addToTimeline, start, trackId }) => {
       try {
         const resolved = resolveAllowedInputPath(filePath);
         await fs.access(resolved);
@@ -532,18 +592,17 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'remove_media',
-    {
+  },
+  {
+    name: 'remove_media',
+    config: {
       title: 'Supprimer un média',
       description: 'Retire un média de la bibliothèque ainsi que tous les clips qui l’utilisent.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         mediaId: z.string().min(1),
-      }),
+      })),
     },
-    async ({ mediaId }) => {
+    handler: async ({ mediaId }) => {
       try {
         const result = store.removeMediaAsset(mediaId, 'mcp');
         return okJson({ removedAsset: result.asset.name, removedClips: result.removedClips });
@@ -551,19 +610,18 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'add_track',
-    {
+  },
+  {
+    name: 'add_track',
+    config: {
       title: 'Ajouter une piste',
       description: 'Crée une nouvelle piste vidéo, texte ou voix (audio) sur la timeline.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         type: TrackTypeSchema,
         name: z.string().min(1).max(32).optional(),
-      }),
+      })),
     },
-    async ({ type, name }) => {
+    handler: async ({ type, name }) => {
       try {
         const track = store.addTrack(type, name, 'mcp');
         return okJson({ track });
@@ -571,23 +629,22 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'patch_track',
-    {
+  },
+  {
+    name: 'patch_track',
+    config: {
       title: 'Modifier une piste',
       description: 'Modifie le nom, le volume, le mute, la visibilité ou le verrouillage d’une piste.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         trackId: z.string().min(1),
         name: z.string().min(1).max(32).optional(),
         muted: z.boolean().optional(),
         hidden: z.boolean().optional(),
         locked: z.boolean().optional(),
-        volume: z.number().min(0).max(2).optional(),
-      }),
+        volume: coerceNumberInput().min(0).max(2).optional(),
+      })),
     },
-    async ({ trackId, ...patch }) => {
+    handler: async ({ trackId, ...patch }) => {
       try {
         const track = store.patchTrack(trackId, patch, 'mcp');
         return okJson({ track });
@@ -595,26 +652,21 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  // ===================================================================
-  // Outils : Montage Clips
-  // ===================================================================
-
-  server.registerTool(
-    'add_clip',
-    {
+  },
+  {
+    name: 'add_clip',
+    config: {
       title: 'Ajouter un clip média',
       description: 'Place un clip vidéo, image ou audio de la bibliothèque sur une piste compatible sans chevauchement.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         mediaId: z.string().min(1),
-        start: z.number().min(0).optional().describe('Instant d’entrée sur la timeline (s)'),
-        in: z.number().min(0).optional().describe('Point d’entrée dans le média source (s)'),
-        out: z.number().positive().optional().describe('Point de sortie dans le média source (s)'),
+        start: coerceNumberInput().min(0).optional().describe('Instant d’entrée sur la timeline (s)'),
+        in: coerceNumberInput().min(0).optional().describe('Point d’entrée dans le média source (s)'),
+        out: coerceNumberInput().positive().optional().describe('Point de sortie dans le média source (s)'),
         trackId: z.string().optional(),
-      }),
+      })),
     },
-    async (args) => {
+    handler: async (args) => {
       try {
         const res = store.addMediaClip(args, 'mcp');
         return okJson({ clip: res.clip, trackId: res.trackId, totalDuration: store.getTotalDuration() });
@@ -622,25 +674,24 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'add_text_clip',
-    {
+  },
+  {
+    name: 'add_text_clip',
+    config: {
       title: 'Ajouter un clip texte',
       description: 'Ajoute un titre, sous-titre ou habillage sur une piste texte.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         content: z.string().min(1).describe('Texte à afficher'),
-        start: z.number().min(0).default(0),
-        duration: z.number().min(0.2).max(600).default(4),
-        size: z.number().min(12).max(160).optional(),
+        start: coerceNumberInput().min(0).default(0),
+        duration: coerceNumberInput().min(0.2).max(600).default(4),
+        size: coerceNumberInput().min(12).max(160).optional(),
         color: z.string().optional().describe('Couleur hex (#ffffff)'),
         pos: TextPosSchema.optional(),
         bg: z.string().optional().describe('Fond ("transparent", "#000000cc", "#c4ff33", etc.)'),
         trackId: z.string().optional(),
-      }),
+      })),
     },
-    async (args) => {
+    handler: async (args) => {
       try {
         const res = store.addTextClip(args, 'mcp');
         return okJson({ clip: res.clip, trackId: res.trackId, totalDuration: store.getTotalDuration() });
@@ -648,20 +699,19 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'move_clip',
-    {
+  },
+  {
+    name: 'move_clip',
+    config: {
       title: 'Déplacer un clip',
       description: 'Déplace un clip dans le temps et éventuellement vers une autre piste compatible.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1),
-        start: z.number().min(0),
-        trackId: z.string().optional(),
-      }),
+        start: coerceNumberInput().min(0).describe('Instant d’entrée exact sur la timeline (s). Échoue si un clip chevauche cette position.'),
+        trackId: z.string().optional().describe('Piste cible optionnelle (déplacement inter-pistes)'),
+      })),
     },
-    async ({ clipId, start, trackId }) => {
+    handler: async ({ clipId, start, trackId }) => {
       try {
         const res = store.moveClip(clipId, start, trackId, 'mcp');
         return okJson({ clip: res.clip, trackId: res.trackId, totalDuration: store.getTotalDuration() });
@@ -669,21 +719,20 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'trim_clip',
-    {
+  },
+  {
+    name: 'trim_clip',
+    config: {
       title: 'Rogner un clip',
       description: 'Modifie les bornes start, in ou out d’un clip.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1),
-        start: z.number().min(0).optional(),
-        in: z.number().min(0).optional(),
-        out: z.number().positive().optional(),
-      }),
+        start: coerceNumberInput().min(0).optional(),
+        in: coerceNumberInput().min(0).optional(),
+        out: coerceNumberInput().positive().optional(),
+      })),
     },
-    async ({ clipId, ...patch }) => {
+    handler: async ({ clipId, ...patch }) => {
       try {
         const clip = store.trimClip(clipId, patch, 'mcp');
         return okJson({ clip, totalDuration: store.getTotalDuration() });
@@ -691,19 +740,18 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'split_clip',
-    {
+  },
+  {
+    name: 'split_clip',
+    config: {
       title: 'Diviser un clip',
       description: 'Coupe un clip en deux à l’instant donné (en secondes sur la timeline).',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1),
-        atTime: z.number().positive().describe('Instant exact sur la timeline où effectuer la coupe'),
-      }),
+        atTime: coerceNumberInput().positive().describe('Instant exact sur la timeline où effectuer la coupe'),
+      })),
     },
-    async ({ clipId, atTime }) => {
+    handler: async ({ clipId, atTime }) => {
       try {
         const [first, second] = store.splitClip(clipId, atTime, 'mcp');
         return okJson({ first, second });
@@ -711,16 +759,15 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'duplicate_clip',
-    {
+  },
+  {
+    name: 'duplicate_clip',
+    config: {
       title: 'Dupliquer un clip',
       description: 'Crée une copie d’un clip juste après l’original sur la même piste.',
-      inputSchema: z.object({ clipId: z.string().min(1) }),
+      inputSchema: coerceObjectInput(z.object({ clipId: z.string().min(1) })),
     },
-    async ({ clipId }) => {
+    handler: async ({ clipId }) => {
       try {
         const copy = store.duplicateClip(clipId, 'mcp');
         return okJson({ copy, totalDuration: store.getTotalDuration() });
@@ -728,16 +775,15 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'delete_clip',
-    {
+  },
+  {
+    name: 'delete_clip',
+    config: {
       title: 'Supprimer un clip',
       description: 'Supprime un clip de la timeline.',
-      inputSchema: z.object({ clipId: z.string().min(1) }),
+      inputSchema: coerceObjectInput(z.object({ clipId: z.string().min(1) })),
     },
-    async ({ clipId }) => {
+    handler: async ({ clipId }) => {
       try {
         store.deleteClip(clipId, 'mcp');
         return okJson({ deleted: clipId, totalDuration: store.getTotalDuration() });
@@ -745,30 +791,25 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  // ===================================================================
-  // Outils : Effets, Texte & Voix
-  // ===================================================================
-
-  server.registerTool(
-    'set_clip_transform',
-    {
+  },
+  {
+    name: 'set_clip_transform',
+    config: {
       title: 'Régler placement et fondus',
       description: 'Ajuste échelle, opacité, position X/Y, volume et fondus d’un clip.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1),
-        scale: z.number().min(0.1).max(4).optional(),
-        opacity: z.number().min(0).max(1).optional(),
-        x: z.number().min(-1).max(1).optional(),
-        y: z.number().min(-1).max(1).optional(),
-        fadeIn: z.number().min(0).max(10).optional(),
-        fadeOut: z.number().min(0).max(10).optional(),
-        volume: z.number().min(0).max(2).optional(),
+        scale: coerceNumberInput().min(0.1).max(4).optional(),
+        opacity: coerceNumberInput().min(0).max(1).optional(),
+        x: coerceNumberInput().min(-1).max(1).optional(),
+        y: coerceNumberInput().min(-1).max(1).optional(),
+        fadeIn: coerceNumberInput().min(0).max(10).optional(),
+        fadeOut: coerceNumberInput().min(0).max(10).optional(),
+        volume: coerceNumberInput().min(0).max(2).optional(),
         muted: z.boolean().optional(),
-      }),
+      })),
     },
-    async ({ clipId, ...patch }) => {
+    handler: async ({ clipId, ...patch }) => {
       try {
         const clip = store.patchClip(clipId, patch, 'mcp');
         return okJson({ clip });
@@ -776,27 +817,26 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'set_clip_filters',
-    {
+  },
+  {
+    name: 'set_clip_filters',
+    config: {
       title: 'Appliquer des filtres vidéo/image',
       description: `Applique un preset (${Object.keys(FILTER_PRESETS).join(', ')}) et/ou des réglages colorimétriques fins.`,
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1),
         preset: z.string().optional(),
-        brightness: z.number().min(40).max(160).optional(),
-        contrast: z.number().min(40).max(160).optional(),
-        saturation: z.number().min(0).max(220).optional(),
-        hue: z.number().min(-180).max(180).optional(),
-        blur: z.number().min(0).max(8).optional(),
-        sepia: z.number().min(0).max(100).optional(),
-        grayscale: z.number().min(0).max(100).optional(),
-        vignette: z.number().min(0).max(0.9).optional(),
-      }),
+        brightness: coerceNumberInput().min(40).max(160).optional(),
+        contrast: coerceNumberInput().min(40).max(160).optional(),
+        saturation: coerceNumberInput().min(0).max(220).optional(),
+        hue: coerceNumberInput().min(-180).max(180).optional(),
+        blur: coerceNumberInput().min(0).max(8).optional(),
+        sepia: coerceNumberInput().min(0).max(100).optional(),
+        grayscale: coerceNumberInput().min(0).max(100).optional(),
+        vignette: coerceNumberInput().min(0).max(0.9).optional(),
+      })),
     },
-    async ({ clipId, preset, ...sliders }) => {
+    handler: async ({ clipId, preset, ...sliders }) => {
       try {
         if (preset) store.applyFilterPreset(clipId, preset, 'mcp');
         const hasSliders = Object.values(sliders).some((v) => v !== undefined);
@@ -808,25 +848,24 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'set_voice_fx',
-    {
+  },
+  {
+    name: 'set_voice_fx',
+    config: {
       title: 'Configurer le traitement de voix',
       description: `Applique un preset vocal (${Object.keys(VOICE_PRESETS).join(', ')}) et/ou règle noise gate, coupe-bas, égaliseur et compression.`,
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1),
         preset: z.string().optional(),
-        gate: z.number().min(0).max(1).optional(),
-        highpass: z.number().min(20).max(400).optional(),
-        low: z.number().min(-12).max(12).optional(),
-        presence: z.number().min(-12).max(12).optional(),
-        air: z.number().min(-12).max(12).optional(),
-        comp: z.number().min(0).max(1).optional(),
-      }),
+        gate: coerceNumberInput().min(0).max(1).optional(),
+        highpass: coerceNumberInput().min(20).max(400).optional(),
+        low: coerceNumberInput().min(-12).max(12).optional(),
+        presence: coerceNumberInput().min(-12).max(12).optional(),
+        air: coerceNumberInput().min(-12).max(12).optional(),
+        comp: coerceNumberInput().min(0).max(1).optional(),
+      })),
     },
-    async ({ clipId, preset, ...fx }) => {
+    handler: async ({ clipId, preset, ...fx }) => {
       try {
         if (preset) store.applyVoicePreset(clipId, preset, 'mcp');
         const hasFx = Object.values(fx).some((v) => v !== undefined);
@@ -838,23 +877,22 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'set_clip_text',
-    {
+  },
+  {
+    name: 'set_clip_text',
+    config: {
       title: 'Modifier un clip texte',
       description: 'Modifie le texte, la taille, la couleur, la position ou le fond d’un clip texte.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1),
         content: z.string().optional(),
-        size: z.number().min(12).max(160).optional(),
+        size: coerceNumberInput().min(12).max(160).optional(),
         color: z.string().optional(),
         pos: TextPosSchema.optional(),
         bg: z.string().optional(),
-      }),
+      })),
     },
-    async ({ clipId, ...patch }) => {
+    handler: async ({ clipId, ...patch }) => {
       try {
         const clip = store.patchClipText(clipId, patch, 'mcp');
         return okJson({ clip });
@@ -862,39 +900,36 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  // ===================================================================
-  // Outils Phase 3 : Intelligence Audio, Voix off & Sous-titres
-  // ===================================================================
-
-  server.registerTool(
-    'get_audio_ai_capabilities',
-    {
+  },
+  {
+    name: 'get_audio_ai_capabilities',
+    config: {
       title: 'Vérifier les moteurs voix & transcription',
       description: 'Indique si la détection de silences FFmpeg, la génération de voix off (TTS) et la transcription Whisper (STT) sont disponibles.',
-      inputSchema: z.object({}),
+      inputSchema: coerceObjectInput(z.object({})),
       annotations: { readOnlyHint: true },
     },
-    async () => okJson(await getAudioAiCapabilities()),
-  );
-
-  server.registerTool(
-    'detect_silences',
-    {
+    handler: async () => {
+      const ffmpeg = await checkFfmpeg();
+      return okJson({ ...getAudioAiCapabilities(), ffmpeg });
+    },
+  },
+  {
+    name: 'detect_silences',
+    config: {
       title: 'Détecter les silences d’un clip ou média',
       description: 'Analyse la piste audio via FFmpeg silencedetect et retourne les intervalles de silence et les segments parlés.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().optional().describe('ID d’un clip sur la timeline (recommandé)'),
         mediaId: z.string().optional().describe('ID d’un média de la bibliothèque (si clipId absent)'),
-        noiseDb: z.number().min(-70).max(-10).default(-35).describe('Seuil de silence en dB (ex: -35)'),
-        minSilenceSec: z.number().min(0.1).max(10).default(0.45).describe('Durée minimale d’un silence (s)'),
-        minSpeechSec: z.number().min(0.1).max(10).default(0.25).describe('Durée minimale d’un segment parlé conservé (s)'),
-        paddingSec: z.number().min(0).max(0.5).default(0.08).describe('Marge ajoutée avant/après chaque prise de parole (s)'),
-      }),
+        noiseDb: coerceNumberInput().min(-70).max(-10).default(-35).describe('Seuil de silence en dB (ex: -35)'),
+        minSilenceSec: coerceNumberInput().min(0.1).max(10).default(0.45).describe('Durée minimale d’un silence (s)'),
+        minSpeechSec: coerceNumberInput().min(0.1).max(10).default(0.25).describe('Durée minimale d’un segment parlé conservé (s)'),
+        paddingSec: coerceNumberInput().min(0).max(0.5).default(0.08).describe('Marge ajoutée avant/après chaque prise de parole (s)'),
+      })),
       annotations: { readOnlyHint: true },
     },
-    async ({ clipId, mediaId, noiseDb, minSilenceSec, minSpeechSec, paddingSec }) => {
+    handler: async ({ clipId, mediaId, noiseDb, minSilenceSec, minSpeechSec, paddingSec }) => {
       try {
         const project = store.getProject();
         let filePath: string | null = null;
@@ -942,22 +977,21 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'auto_cut_silences',
-    {
+  },
+  {
+    name: 'auto_cut_silences',
+    config: {
       title: 'Couper automatiquement les silences (Jump-cut)',
       description: 'Supprime les blancs d’un clip vidéo ou audio et recolle automatiquement les segments parlés en une seule opération annulable.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1),
-        noiseDb: z.number().min(-70).max(-10).default(-35),
-        minSilenceSec: z.number().min(0.15).max(10).default(0.45),
-        minSpeechSec: z.number().min(0.1).max(10).default(0.25),
-        paddingSec: z.number().min(0).max(0.4).default(0.08),
-      }),
+        noiseDb: coerceNumberInput().min(-70).max(-10).default(-35),
+        minSilenceSec: coerceNumberInput().min(0.15).max(10).default(0.45),
+        minSpeechSec: coerceNumberInput().min(0.1).max(10).default(0.25),
+        paddingSec: coerceNumberInput().min(0).max(0.4).default(0.08),
+      })),
     },
-    async ({ clipId, noiseDb, minSilenceSec, minSpeechSec, paddingSec }) => {
+    handler: async ({ clipId, noiseDb, minSilenceSec, minSpeechSec, paddingSec }) => {
       try {
         const draft = store.getProject();
         let targetTrack = null as (typeof draft.tracks)[number] | null;
@@ -1032,24 +1066,23 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'generate_voiceover',
-    {
+  },
+  {
+    name: 'generate_voiceover',
+    config: {
       title: 'Générer une voix off locale (TTS)',
       description: 'Synthétise une voix off (Kokoro-FastAPI/Speaches ou Piper CLI), mesure sa durée exacte, la place sur une piste audio et ajoute optionnellement un sous-titre synchrone.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         text: z.string().min(1).describe('Texte à prononcer'),
         voice: z.string().default('ff_siwis').describe('Identifiant de voix (ex: ff_siwis pour français Kokoro)'),
-        speed: z.number().min(0.5).max(2).default(1),
-        start: z.number().min(0).optional().describe('Instant de départ sur la timeline (s)'),
+        speed: coerceNumberInput().min(0.5).max(2).default(1),
+        start: coerceNumberInput().min(0).optional().describe('Instant de départ sur la timeline (s)'),
         trackId: z.string().optional(),
         voicePreset: z.string().optional().describe(`Preset vocal optionnel (${Object.keys(VOICE_PRESETS).join(', ')})`),
         addSubtitle: z.boolean().default(false).describe('Créer automatiquement un clip texte calé sur la durée de la voix'),
-      }),
+      })),
     },
-    async ({ text, voice, speed, start, trackId, voicePreset, addSubtitle }) => {
+    handler: async ({ text, voice, speed, start, trackId, voicePreset, addSubtitle }) => {
       try {
         const { asset, engine } = await generateVoiceoverAsset({
           text,
@@ -1086,24 +1119,23 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'auto_subtitle',
-    {
+  },
+  {
+    name: 'auto_subtitle',
+    config: {
       title: 'Générer les sous-titres (Whisper STT)',
       description: 'Transcrit un clip audio ou vidéo avec Whisper local et pose automatiquement les sous-titres synchronisés sur une piste texte.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z.string().min(1).describe('ID du clip source sur la timeline'),
         language: z.string().default('fr').describe('Code langue ISO (fr, en, es...)'),
         trackId: z.string().optional().describe('ID de la piste texte cible'),
-        size: z.number().min(12).max(160).default(46),
+        size: coerceNumberInput().min(12).max(160).default(46),
         color: z.string().default('#ffffff'),
         pos: TextPosSchema.default('bottom'),
         bg: z.string().default('#000000cc'),
-      }),
+      })),
     },
-    async ({ clipId, language, trackId, size, color, pos, bg }) => {
+    handler: async ({ clipId, language, trackId, size, color, pos, bg }) => {
       try {
         const draft = store.getProject();
         const srcClip = draft.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
@@ -1165,6 +1197,7 @@ function createMcpServer(): McpServer {
             x: 0,
             y: 0,
             muted: false,
+            enable_audio: true,
             filters: { ...DEFAULT_FILTERS },
             fx: { ...DEFAULT_FX },
             text: {
@@ -1195,25 +1228,24 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'import_subtitles',
-    {
+  },
+  {
+    name: 'import_subtitles',
+    config: {
       title: 'Importer des sous-titres (SRT / VTT)',
       description:
         'Parse un contenu SRT ou WebVTT (format auto-détecté si omis) et crée les clips texte synchronisés sur une piste texte.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         content: z.string().min(1).describe('Contenu brut du fichier SRT ou VTT'),
         format: z.enum(['srt', 'vtt', 'auto']).default('auto').describe('Format source (auto = détection par en-tête WEBVTT)'),
         trackId: z.string().optional().describe('Piste texte cible (défaut : première piste texte déverrouillée)'),
-        size: z.number().min(12).max(160).default(46),
+        size: coerceNumberInput().min(12).max(160).default(46),
         color: z.string().default('#ffffff'),
         pos: TextPosSchema.default('bottom'),
         bg: z.string().default('#000000cc'),
-      }),
+      })),
     },
-    async ({ content, format, trackId, size, color, pos, bg }) => {
+    handler: async ({ content, format, trackId, size, color, pos, bg }) => {
       try {
         const cues = parseSubtitleContent(content, format);
         if (cues.length === 0) {
@@ -1251,6 +1283,7 @@ function createMcpServer(): McpServer {
             x: 0,
             y: 0,
             muted: false,
+            enable_audio: true,
             filters: { ...DEFAULT_FILTERS },
             fx: { ...DEFAULT_FX },
             text: {
@@ -1282,21 +1315,20 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'export_subtitles',
-    {
+  },
+  {
+    name: 'export_subtitles',
+    config: {
       title: 'Exporter les sous-titres (SRT / VTT)',
       description:
         'Extrait les clips texte visibles de la timeline et les écrit dans workspace/subtitles au format SRT ou WebVTT.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         format: z.enum(['srt', 'vtt']).default('srt'),
         fileName: z.string().optional().describe('Nom du fichier dans workspace/subtitles (extension auto)'),
-      }),
+      })),
       annotations: { readOnlyHint: true },
     },
-    async ({ format, fileName }) => {
+    handler: async ({ format, fileName }) => {
       try {
         const cues = cuesFromTextClips(store.getProject().tracks);
         if (cues.length === 0) {
@@ -1314,15 +1346,14 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'generate_narration',
-    {
+  },
+  {
+    name: 'generate_narration',
+    config: {
       title: 'Générer une narration multi-segments (TTS)',
       description:
         'Synthétise plusieurs segments vocaux (moteur TTS local), les normalise LUFS et peut les placer bout à bout sur la timeline audio.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         segments: z
           .array(
             z.object({
@@ -1334,12 +1365,12 @@ function createMcpServer(): McpServer {
           .min(1)
           .describe('Segments à synthétiser, dans l’ordre de lecture'),
         voice: z.string().default('ff_siwis'),
-        rate: z.number().min(0.5).max(2).default(1),
-        targetLufs: z.number().max(-1).default(-16),
+        rate: coerceNumberInput().min(0.5).max(2).default(1),
+        targetLufs: coerceNumberInput().max(-1).default(-16),
         addToTimeline: z.boolean().default(false).describe('Ajouter chaque segment comme clip audio, bout à bout depuis 0'),
-      }),
+      })),
     },
-    async ({ segments, voice, rate, targetLufs, addToTimeline }) => {
+    handler: async ({ segments, voice, rate, targetLufs, addToTimeline }) => {
       try {
         const detection = detectTtsEngine();
         if (!detection.available) throw new Error(detection.hint);
@@ -1359,7 +1390,7 @@ function createMcpServer(): McpServer {
             const probe = await probeMedia(item.filePath);
             const asset: MediaAsset = {
               id: uid(),
-              name: segments.find((s) => s.id === item.id)?.subtitle || `Narration ${item.id}`,
+              name: segments.find((s: { id: string; subtitle: string | null }) => s.id === item.id)?.subtitle || `Narration ${item.id}`,
               kind: probe.kind,
               sourcePath: item.filePath,
               url: '',
@@ -1399,25 +1430,24 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'audio_levels',
-    {
+  },
+  {
+    name: 'audio_levels',
+    config: {
       title: 'Mesurer les niveaux audio (LUFS)',
       description:
         'Mesure RMS, pic et loudness d’un clip audio/bibliothèque ou du mix complet (export audio temporaire). Lecture seule : aucun fichier modifié.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         clipId: z
           .string()
           .min(1)
           .optional()
           .describe('ID du clip à mesurer (défaut : mix complet de la timeline)'),
-        targetLufs: z.number().max(-1).optional().describe('Cible LUFS : renvoie l’écart à appliquer, sans modifier le fichier'),
-      }),
+        targetLufs: coerceNumberInput().max(-1).optional().describe('Cible LUFS : renvoie l’écart à appliquer, sans modifier le fichier'),
+      })),
       annotations: { readOnlyHint: true },
     },
-    async ({ clipId, targetLufs }) => {
+    handler: async ({ clipId, targetLufs }) => {
       let tmpMixPath: string | null = null;
       try {
         let measuredPath: string;
@@ -1461,24 +1491,19 @@ function createMcpServer(): McpServer {
         if (tmpMixPath) await fs.rm(tmpMixPath, { force: true }).catch(() => {});
       }
     },
-  );
-
-  // ===================================================================
-  // Outils : Vision IA, Export FFmpeg & Persistance
-  // ===================================================================
-
-  server.registerTool(
-    'render_preview_frame',
-    {
+  },
+  {
+    name: 'render_preview_frame',
+    config: {
       title: 'Prévisualiser une frame (Vision)',
       description: 'Rend une image JPEG de la composition à un instant t (en secondes) pour vérifier visuellement le cadrage, les textes et les filtres.',
-      inputSchema: z.object({
-        time: z.number().min(0).default(0).describe('Instant en secondes sur la timeline'),
-        maxWidth: z.number().int().min(160).max(1280).default(640),
-      }),
+      inputSchema: coerceObjectInput(z.object({
+        time: coerceNumberInput().min(0).default(0).describe('Instant en secondes sur la timeline'),
+        maxWidth: coerceNumberInput().int().min(160).max(1280).default(640),
+      })),
       annotations: { readOnlyHint: true },
     },
-    async ({ time, maxWidth }) => {
+    handler: async ({ time, maxWidth }) => {
       try {
         const frame = await renderPreviewFrame(store.getProject(), time, maxWidth);
         return {
@@ -1491,28 +1516,27 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'export_video',
-    {
+  },
+  {
+    name: 'export_video',
+    config: {
       title: 'Exporter la vidéo (FFmpeg)',
       description:
         'Compile et exporte la timeline complète en MP4 (H.264/AAC) ou WebM dans le dossier exports du workspace. ' +
         'Supporte les profils plateforme (tiktok, reels, shorts, youtube, master), une résolution custom, un export audio seul et un trim de plage.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         fileName: z.string().optional().describe('Nom du fichier de sortie dans workspace/exports (extension auto selon profile/audioOnly)'),
         format: z.enum(['mp4', 'webm']).default('mp4'),
-        fps: z.number().int().min(15).max(60).optional().describe('Images par seconde (défaut : 30 ou celui du profil)'),
+        fps: coerceNumberInput().int().min(15).max(60).optional().describe('Images par seconde (défaut : 30 ou celui du profil)'),
         profile: z.enum(EXPORT_PROFILE_NAMES).optional().describe('Profil d’export plateforme (résolution, débits, codecs)'),
-        width: z.number().int().min(MIN_EXPORT_DIMENSION).max(MAX_EXPORT_DIMENSION).optional().describe('Largeur de sortie (pixels, paire)'),
-        height: z.number().int().min(MIN_EXPORT_DIMENSION).max(MAX_EXPORT_DIMENSION).optional().describe('Hauteur de sortie (pixels, paire)'),
+        width: coerceNumberInput().int().min(MIN_EXPORT_DIMENSION).max(MAX_EXPORT_DIMENSION).optional().describe('Largeur de sortie (pixels, paire)'),
+        height: coerceNumberInput().int().min(MIN_EXPORT_DIMENSION).max(MAX_EXPORT_DIMENSION).optional().describe('Hauteur de sortie (pixels, paire)'),
         audioOnly: z.boolean().default(false).describe('Rend un fichier audio seul (m4a/mp3), aucune piste vidéo'),
-        rangeStart: z.number().min(0).optional().describe('Début du trim (s, base timeline)'),
-        rangeEnd: z.number().min(0).optional().describe('Fin du trim (s, base timeline)'),
-      }),
+        rangeStart: coerceNumberInput().min(0).optional().describe('Début du trim (s, base timeline)'),
+        rangeEnd: coerceNumberInput().min(0).optional().describe('Fin du trim (s, base timeline)'),
+      })),
     },
-    async ({ fileName, format, fps, profile, width, height, audioOnly, rangeStart, rangeEnd }, ctx) => {
+    handler: async ({ fileName, format, fps, profile, width, height, audioOnly, rangeStart, rangeEnd }, ctx) => {
       try {
         if ((rangeStart === undefined) !== (rangeEnd === undefined)) {
           throw new Error('rangeStart et rangeEnd doivent être fournis ensemble.');
@@ -1600,19 +1624,18 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'save_load_project',
-    {
+  },
+  {
+    name: 'save_load_project',
+    config: {
       title: 'Sauvegarder ou charger un projet',
       description: 'Sauvegarde ou recharge un fichier .cutdock.json dans workspace/projects.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         action: z.enum(['save', 'load']),
         fileName: z.string().min(1).default('projet.cutdock.json'),
-      }),
+      })),
     },
-    async ({ action, fileName }) => {
+    handler: async ({ action, fileName }) => {
       try {
         const target = resolveSandboxFile('projects', fileName, '.cutdock.json');
         if (action === 'save') {
@@ -1625,19 +1648,14 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  // ===================================================================
-  // Outils : Karaoké (préparation IA + suivi d'enregistrement humain)
-  // ===================================================================
-
-  server.registerTool(
-    'karaoke_prepare',
-    {
+  },
+  {
+    name: 'karaoke_prepare',
+    config: {
       title: 'Préparer un script karaoké',
       description:
         'Construit un script de segments {start,end,text} à enregistrer (source "reference" = voix off découpée par silence, ou "text" = texte réparti proportionnellement sur une durée). Ajoute des clips texte placeholder comme guide visuel et met le script en cache.',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         source: z.discriminatedUnion('kind', [
           z.object({
             kind: z.literal('reference'),
@@ -1647,13 +1665,13 @@ function createMcpServer(): McpServer {
           z.object({
             kind: z.literal('text'),
             text: z.string().min(1),
-            targetDurationSec: z.number().positive(),
+            targetDurationSec: coerceNumberInput().positive(),
           }),
         ]),
         subtitleTrackId: z.string().min(1).optional(),
-      }),
+      })),
     },
-    async ({ source, subtitleTrackId }) => {
+    handler: async ({ source, subtitleTrackId }) => {
       try {
         let text = 'text' in source && source.kind === 'reference' ? source.text : undefined;
 
@@ -1753,20 +1771,19 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
-
-  server.registerTool(
-    'karaoke_status',
-    {
+  },
+  {
+    name: 'karaoke_status',
+    config: {
       title: 'État d’avancement karaoké',
       description:
         'Renvoie la synthèse d’un script karaoké préparé : segments total/enregistrés/restants, dérive cumulée (ms) et progression (%).',
-      inputSchema: z.object({
+      inputSchema: coerceObjectInput(z.object({
         scriptId: z.string().min(1),
-      }),
+      })),
       annotations: { readOnlyHint: true },
     },
-    async ({ scriptId }) => {
+    handler: async ({ scriptId }) => {
       try {
         const script = KARAOKE_SCRIPTS.get(scriptId);
         if (!script) throw new Error(`Script karaoké introuvable : ${scriptId} (appelez karaoke_prepare d'abord).`);
@@ -1788,12 +1805,32 @@ function createMcpServer(): McpServer {
         return errResult(err);
       }
     },
-  );
+  },
+  ];
+
+  try {
+    assertUniqueToolNames(toolDefinitions.map((d) => d.name));
+  } catch (err) {
+    logStderr(`Anomalie du registre d’outils : ${(err as Error).message}`);
+  }
+
+  const definitions = [...toolDefinitions, DIAGNOSTICS_TOOL];
+  lastInstallReport = installTools(server, definitions);
+  logStderr(`Serveur stdio démarré : ${lastInstallReport.registered.length} outils enregistrés.`);
 
   return server;
 }
 
 async function main() {
+  // Le serveur doit survivre aux erreurs isolées d'un outil (BUG-05) : seul
+  // stderr reçoit les logs, jamais stdout (canal JSON-RPC du transport stdio).
+  process.on('uncaughtException', (err) => {
+    console.error('[CutDock MCP] Exception non gérée (serveur maintenu) :', err);
+  });
+  process.on('unhandledRejection', (reason) => {
+    console.error('[CutDock MCP] Rejet non géré (serveur maintenu) :', reason);
+  });
+
   bridge = await startBridgeServer({ store, workspaceDir, karaokeScripts: KARAOKE_SCRIPTS });
   serveStdio(() => createMcpServer(), {
     onerror: (err) => console.error('[CutDock MCP]', err),
@@ -1808,7 +1845,12 @@ async function main() {
   process.on('SIGTERM', shutdown);
 }
 
-main().catch((err) => {
-  console.error('[CutDock MCP] Erreur fatale:', err);
-  process.exit(1);
-});
+// Exécution directe uniquement : importer ce module depuis un test ne doit ni
+// démarrer le transport stdio ni ouvrir le bridge (BUG-05 : un second démarrage
+// sur le même port faisait perdre le registre d'outils côté client).
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((err) => {
+    console.error('[CutDock MCP] Erreur fatale:', err);
+    process.exit(1);
+  });
+}
