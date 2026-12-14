@@ -199,7 +199,7 @@ function escapeFontFileValue(fontFile: string): string {
   //   dessine, qu'il soit quoté ou non, en tête ou en fin d'options.
   // On émet donc le chemin ABSOLU réel (vérifiable sur disque) sous cette
   // forme, sans quote (les quotes écrasent un niveau, cf. ci-dessus).
-  return fontFile.replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1\\\\:');
+  return fontFile.replace(/\\/g, '/').replace(/^([A-Za-z]):/, '$1\\\\\\:');
 }
 
 /**
@@ -510,6 +510,8 @@ export function buildDrawtextFilter(
     `fontcolor=${ffmpegColorValue(clip.text.color || '#ffffff')}`,
     `x=${escapeGraphExpression(`(${W}-text_w)/2`)}`,
     `y=${escapeGraphExpression(yExpr)}`,
+    `borderw=${Math.max(0, Math.round(fs * 0.04))}`,
+    `bordercolor=black@0.85`,
     `shadowcolor=black@0.7`,
     `shadowx=0`,
     `shadowy=${Math.max(1, Math.round(fs * 0.035))}`,

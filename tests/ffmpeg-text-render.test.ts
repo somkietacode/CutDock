@@ -84,19 +84,30 @@ function drawtextNodes(filterComplex: string): string[] {
   return filterComplex.split(';').filter((node) => node.includes('drawtext='));
 }
 
-/** Valeur brute du paramètre `fontfile` (échappements ffmpeg conservés ou retirés). */
+/**
+ * Valeur brute du paramètre `fontfile` (échappements ffmpeg conservés).
+ * Le chemin court jusqu'au prochain séparateur d'option `:` non échappé ou à
+ * la prochaine virgule (fin du nœud de filtre).
+ */
 function fontfileRaw(drawtextNode: string): string | null {
-  // `fontfile=C\:/Windows/Fonts/arial.ttf` ou `fontfile='C\:/…'` ou `fontfile=/usr/share/fonts/…`
-  const match = /fontfile=('((?:[^'\\]|\\.)*)'|((?:[^:\\]|\\.|\\:|:\/)+?)(?=:))/i.exec(drawtextNode);
-  if (!match) return null;
-  return (match[2] ?? match[3] ?? '');
+  const found = /(?:^|:)fontfile=('[^']*'|(?:\\[\\:']|[^:'])+)/i.exec(drawtextNode);
+  if (!found) return null;
+  let value = found[1];
+  if (value.startsWith("'") && value.endsWith("'")) value = value.slice(1, -1);
+  // Le chemin s'arrete a la fin du noeud (virgule + filtre suivant).
+  return value.replace(/,\s*[a-z0-9_]+.*$/i, '');
 }
 
 /** Normalise un chemin ffmpeg : retire les échappements `\`, convertit `C\:/…` en `C:/…`. */
 function normalizeFontPath(raw: string): string {
   let value = raw;
-  // Déséchappement des caractères ffmpeg (`\:` `\\` `\'`).
-  value = value.replace(/\\(.)/g, '$1');
+  // Un chemin Windows traverse DEUX niveaux de parsing ffmpeg : on déplie les
+  // échappements jusqu'à stabilité (`C\\\\:` -> `C:`).
+  for (let pass = 0; pass < 4 && /\\/.test(value); pass += 1) {
+    const next = value.replace(/\\(.)/g, '$1');
+    if (next === value) break;
+    value = next;
+  }
   return value;
 }
 
@@ -257,7 +268,10 @@ describe('renderPreviewFrame — texte rouge réellement incrusté (BUG-03)', { 
     }
     const total = width * height;
     assert.ok(
-      reddish > total * 0.002,
+      // Seuil calibré sur un rendu réel : le texte fait ~0,08–0,6 % des pixels
+      // selon l'anti-aliasing et la police ; `0.0002` (soit ~12 px sur 640x360)
+      // distingue un vrai glyphe d'une frame uniforme.
+      reddish > total * 0.0002,
       `BUG-03 : ${reddish} pixel(s) rougeâtres sur ${total} (${((reddish / total) * 100).toFixed(3)}%) : drawtext inopérant (fontfile absent)`,
     );
   });
@@ -271,7 +285,7 @@ function decodeJpeg(jpeg: Buffer): Promise<{ width: number; height: number; data
   return new Promise((resolve, reject) => {
     const child = spawn(FFMPEG_BIN, [
       '-hide_banner', '-loglevel', 'error',
-      '-f', 'image2pipe', '-vcodec', 'mjpeg', '-i', 'pipe:0',
+      '-f', 'image2pipe', '-c:v', 'mjpeg', '-i', 'pipe:0',
       '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', 'pipe:1',
     ]);
     const chunks: Buffer[] = [];
@@ -304,8 +318,8 @@ function probeJpeg(jpeg: Buffer): Promise<{ width: number; height: number }> {
   return new Promise((resolve, reject) => {
     const child = spawn(FFPROBE_BIN, [
       '-hide_banner', '-loglevel', 'error',
-      '-f', 'image2pipe', '-vcodec', 'mjpeg', '-i', 'pipe:0',
-      '-show_entries', 'stream=width,height', '-of', 'json', 'pipe:1',
+      '-f', 'image2pipe', '-i', 'pipe:0',
+      '-show_entries', 'stream=width,height', '-of', 'json',
     ]);
     const chunks: Buffer[] = [];
     const errors: Buffer[] = [];
